@@ -104,7 +104,8 @@ class SuperficieDaPaginaNoMotorDoFirefox(
     private var estadoDaSessao: GeckoSession.SessionState? = null
     private var ativa = false
     private var destruida = false
-    private var processoPerdido = false
+    var processoPerdido = false
+        private set
     private var perdaFoiTravamento = false
 
     init {
@@ -310,8 +311,15 @@ class SuperficieDaPaginaNoMotorDoFirefox(
         sessao.reload()
     }
 
-    /** Estado da sessão em texto (JSON do Gecko) para salvar a aba; null se ainda não houver. */
-    fun estadoDaSessaoComoTexto(): String? = estadoDaSessao?.toString()
+    /** Estado da sessão para salvar a aba (o texto é gerado só ao gravar); null se ainda não houver. */
+    fun estadoDaSessaoParaGravar(): EstadoDaAbaParaGravar? {
+        val estado = estadoDaSessao ?: return null
+        // O Gecko entrega um objeto novo a cada mudança: mesmo objeto, mesmo texto.
+        estadoParaGravar?.let { (origem, pronto) -> if (origem === estado) return pronto }
+        return EstadoDaAbaParaGravar { estado.toString() }.also { estadoParaGravar = estado to it }
+    }
+
+    private var estadoParaGravar: Pair<GeckoSession.SessionState, EstadoDaAbaParaGravar>? = null
 
     /** Reabre a aba exatamente onde estava (com voltar/avançar). Devolve false se o texto não servir. */
     fun restaurarEstadoDaSessao(texto: String, enderecoAnterior: String?): Boolean {

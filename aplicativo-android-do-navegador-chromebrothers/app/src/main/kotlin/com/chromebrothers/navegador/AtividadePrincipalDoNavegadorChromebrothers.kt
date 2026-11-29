@@ -190,6 +190,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     private var abaPreCarregadaJaMostrada = false
     private val baixarPrioridadeDaAbaPreCarregada = Runnable { encerrarPreCarregamento() }
     private val manipuladorDasAbasSalvas = android.os.Handler(android.os.Looper.getMainLooper())
+    private var registroDosRetornos: RegistroDosRetornosDoNavegador? = null
     private val gravarAbasDepois = Runnable { gravarAbasAgora() }
     private val ultimoEnderecoNoHistoricoPorAba = mutableMapOf<Long, String>()
     private val abasNavegandoPelaBarra = mutableSetOf<Long>()
@@ -2059,6 +2060,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         HistoricoDoNavegadorChromebrothers.iniciar(this)
         gravacaoDasAbas = GravacaoDasAbasAbertasDoNavegador(this, slotDaClasseAtual())
+        registroDosRetornos = RegistroDosRetornosDoNavegador(this, slotDaClasseAtual())
         val salvas = if (preferencias.restaurarAbasAoAbrir) gravacaoDasAbas.ler() else null
         val restaurou = salvas != null && salvas.abas.isNotEmpty()
         val aba = if (restaurou) {
@@ -2080,6 +2082,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         aplicarDisposicaoDaBarraDoNavegador()
         // Um respiro para a aba ativa começar primeiro; a pré-carregada vai em outro processo.
         manipuladorDasAbasSalvas.postDelayed({ preCarregarSitePesado() }, 1_500L)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        registroDosRetornos?.aoVoltar(
+            totalDeAbas = gestao.listar().size,
+            paginasVivas = paginas.values.count { !it.webView.processoPerdido },
+            paginasEncerradas = paginas.values.count { it.webView.processoPerdido },
+        )
     }
 
     override fun onResume() {
@@ -2184,6 +2195,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         // mata o processo dela por "excessive cpu", deixando a página preta na volta.
         if (::areaDasPaginas.isInitialized) paginas[gestao.idDaAbaAtiva]?.webView?.onPause()
         gravarAbasAgora()
+        registroDosRetornos?.aoSair()
         super.onStop()
     }
 
@@ -2486,7 +2498,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         criarPagina(id, "")
         val pagina = paginas[id] ?: return
         aplicarModoDeSite(pagina)
-        val estado = salva.estadoDaSessao
+        val estado = salva.estadoDaSessao?.texto
         when {
             EnderecoDaPaginaInicialDoNavegadorChromebrothers.eh(salva.endereco) -> carregarPaginaInicial(pagina)
             estado != null && pagina.webView.restaurarEstadoDaSessao(estado, salva.endereco) -> Unit
@@ -2525,7 +2537,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             AbaSalvaDoNavegador(
                 titulo = aba.titulo,
                 endereco = vista?.url?.takeIf { it.isNotBlank() } ?: aba.endereco,
-                estadoDaSessao = vista?.estadoDaSessaoComoTexto() ?: pendente?.estadoDaSessao,
+                estadoDaSessao = vista?.estadoDaSessaoParaGravar() ?: pendente?.estadoDaSessao,
             )
         }
         gravacaoDasAbas.gravar(JanelaSalvaDoNavegador(abas, ativa))
@@ -3592,6 +3604,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         vista.aoComecarPagina = { url ->
             abasCarregando.add(id)
+            registroDosRetornos?.aoComecarPagina(id)
             comecosDoChat.toList().forEach { ouvinte -> ouvinte(id) }
             paginaDona?.limparPedidosDeMidia()
             if (gestao.idDaAbaAtiva == id) {
