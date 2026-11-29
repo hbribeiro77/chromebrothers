@@ -3983,9 +3983,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             titulo.text = aba.titulo
             val paleta = paletaAtual()
             val estaAtiva = aba.id == ativa
-            item.background = fundoDaAba(if (estaAtiva) paleta.fundoDaBarra else paleta.fundoDaFaixa)
+            item.background = if (estaAtiva) fundoDaAbaAtiva(paleta) else fundoDaAba(paleta.fundoDaFaixa)
             titulo.setTextColor(if (estaAtiva) paleta.texto else paleta.textoSuave)
+            titulo.typeface = pesoDoTituloDaAba(estaAtiva)
             val favicon = item.findViewById<ImageView>(R.id.favicon_da_aba_do_navegador)
+            favicon?.alpha = opacidadeDoIconeDaAba(estaAtiva)
             if (aba.id == idDaAbaDoVisor) {
                 favicon?.setImageResource(android.R.drawable.ic_menu_gallery)
                 favicon?.imageTintList = ColorStateList.valueOf(paleta.icone)
@@ -5279,7 +5281,10 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             val titulo = cartao.findViewById<TextView>(R.id.titulo_do_cartao_da_aba)
             titulo.text = aba.titulo
             titulo.setTextColor(paleta.texto)
-            aplicarFaviconDaAba(cartao.findViewById(R.id.favicon_do_cartao_da_aba), aba.endereco, paleta)
+            titulo.typeface = pesoDoTituloDaAba(aba.id == ativa)
+            val iconeDoCartao = cartao.findViewById<ImageView>(R.id.favicon_do_cartao_da_aba)
+            iconeDoCartao?.alpha = opacidadeDoIconeDaAba(aba.id == ativa)
+            aplicarFaviconDaAba(iconeDoCartao, aba.endereco, paleta)
             cartao.background = fundoDoCartao(paleta.fundoDaBarra, aba.id == ativa)
             cartao.outlineProvider = ViewOutlineProvider.BACKGROUND
             cartao.clipToOutline = true
@@ -5363,6 +5368,31 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     private fun paletaAtual(): PaletaDaInterfaceDoNavegadorChromebrothers {
         return PaletaDaInterfaceDoNavegadorChromebrothers.escolher(preferencias.aparenciaEscura)
     }
+
+    /**
+     * Aba ativa: mesmo fundo da barra, mais uma linha da cor de destaque no topo (entre os cantos
+     * arredondados). No tema escuro a ativa e a faixa têm tons quase iguais e a aba se perdia.
+     */
+    private fun fundoDaAbaAtiva(paleta: PaletaDaInterfaceDoNavegadorChromebrothers): android.graphics.drawable.Drawable {
+        val densidade = resources.displayMetrics.density
+        val espessura = (3f * densidade).toInt().coerceAtLeast(2)
+        val recuo = (12f * densidade).toInt()
+        val linha = GradientDrawable().apply {
+            setColor(paleta.destaque)
+            cornerRadius = espessura / 2f
+        }
+        return android.graphics.drawable.LayerDrawable(arrayOf(fundoDaAba(paleta.fundoDaBarra), linha)).apply {
+            setLayerInset(1, recuo, 0, recuo, 0)
+            setLayerHeight(1, espessura)
+            setLayerGravity(1, android.view.Gravity.TOP or android.view.Gravity.FILL_HORIZONTAL)
+        }
+    }
+
+    private fun pesoDoTituloDaAba(ativa: Boolean): android.graphics.Typeface =
+        android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, if (ativa) 600 else 400, false)
+
+    /** Ícones das inativas apagados: o da ativa é o único "aceso" na faixa. */
+    private fun opacidadeDoIconeDaAba(ativa: Boolean): Float = if (ativa) 1f else 0.6f
 
     private fun fundoDaAba(cor: Int): GradientDrawable {
         val raio = 16f * resources.displayMetrics.density
