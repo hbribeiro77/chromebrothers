@@ -2116,17 +2116,21 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     }
 
     override fun onStart() {
+        val antes = android.os.SystemClock.uptimeMillis()
         super.onStart()
+        val inicioDoSistema = android.os.SystemClock.uptimeMillis() - antes
         registroDosRetornos?.aoVoltar(
             totalDeAbas = gestao.listar().size,
             paginasVivas = paginas.values.count { !it.webView.processoPerdido },
             paginasEncerradas = paginas.values.count { it.webView.processoPerdido },
         )
+        registroDosRetornos?.medir("onStart do sistema") { inicioDoSistema }
     }
 
     override fun onResume() {
-        super.onResume()
-        sincronizarBibliotecaDeVideos()
+        val registro = registroDosRetornos
+        registro?.medir("onResume do sistema") { super.onResume() } ?: super.onResume()
+        registro?.medir("ler bibliotecas") { sincronizarBibliotecaDeVideos() } ?: sincronizarBibliotecaDeVideos()
         agendarAtualizacaoDoVisualizadorPorMidiaNova()
         if (botoesDeIncrementoDoPlayerDaPagina.isNotEmpty()) {
             incrementoDoPlayerDaPagina = preferencias.incrementoDeDeslocamentoDoVideo
@@ -2137,7 +2141,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         ) {
             publicarCapturaDeMidia(preferencias.capturarMidiaParaDownload)
         }
-        reativarSessaoDaAbaVisivelAposRetorno()
+        registro?.medir("reativar aba") { reativarSessaoDaAbaVisivelAposRetorno() }
+            ?: reativarSessaoDaAbaVisivelAposRetorno()
         aplicarModoImersivo()
     }
 
@@ -2227,6 +2232,12 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         // A aba visível só ganha miniatura ao trocar de aba: guarda a de agora para a gestão de abas.
         if (::areaDasPaginas.isInitialized) paginas[gestao.idDaAbaAtiva]?.let { capturarMiniatura(it) }
         if (::areaDasPaginas.isInitialized) paginas[gestao.idDaAbaAtiva]?.webView?.onPause()
+        // Escondidas soltam a superfície: na volta só a visível é recriada (ver soltarSuperficieDeDesenho).
+        paginas.values.forEach { pagina ->
+            val escondida = pagina.id != gestao.idDaAbaAtiva &&
+                !(pagina.id == idDaAbaPreCarregada && !abaPreCarregadaJaMostrada)
+            if (escondida) pagina.webView.soltarSuperficieDeDesenho()
+        }
         gravarAbasAgora()
         registroDosRetornos?.aoSair()
         super.onStop()
@@ -2293,6 +2304,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             // e a 1ª pintura dessa página enorme ficava para a hora em que a pessoa chega (3–5 s em branco).
             pagina.webView.translationX = maxOf(areaDasPaginas.width, resources.displayMetrics.widthPixels).toFloat() * 2f
             pagina.webView.visibility = View.VISIBLE
+            pagina.webView.recriarSuperficieDeDesenho()
             pagina.webView.onResume()
         }
         pagina.webView.definirPrioridadeAlta(true)
@@ -3818,7 +3830,10 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             val visivel = pagina.id == id
             // A pré-carregada segue desenhando fora da tela até ser aberta (ou acabar o prazo).
             if (!visivel && pagina.id == idDaAbaPreCarregada && !abaPreCarregadaJaMostrada) return@forEach
-            if (visivel) pagina.webView.translationX = 0f
+            if (visivel) {
+                pagina.webView.translationX = 0f
+                pagina.webView.recriarSuperficieDeDesenho()
+            }
             // Sem coverUntilFirstPaint na troca: aba já pintada não dispara first paint e fica tapada.
             pagina.webView.visibility = if (visivel) View.VISIBLE else View.GONE
             if (visivel) pagina.webView.onResume() else pagina.webView.onPause()

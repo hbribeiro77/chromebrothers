@@ -31,6 +31,37 @@ class RegistroDosRetornosDoNavegador(private val activity: Activity, private val
     private var maiorTravamento = 0L
     private val abasQueCarregaram = mutableSetOf<Long>()
     private var saiuNestaInstancia = false
+    private val partes = linkedMapOf<String, Long>()
+    private var inicioDaMensagem = 0L
+    private var textoDaMensagem = ""
+    private var mensagemMaisLenta = ""
+    private var duracaoDaMaisLenta = 0L
+
+    /** Mede cada tarefa da thread da tela enquanto observa a volta (qual travou, e quanto). */
+    private val impressora = android.util.Printer { linha ->
+        if (linha.startsWith(">>>>> Dispatching")) {
+            inicioDaMensagem = SystemClock.uptimeMillis()
+            textoDaMensagem = linha
+        } else if (linha.startsWith("<<<<< Finished") && inicioDaMensagem > 0L) {
+            val duracao = SystemClock.uptimeMillis() - inicioDaMensagem
+            if (duracao > duracaoDaMaisLenta) {
+                duracaoDaMaisLenta = duracao
+                mensagemMaisLenta = resumoDaMensagem(textoDaMensagem)
+            }
+            inicioDaMensagem = 0L
+        }
+    }
+
+    /** Tempo de um trecho da volta (só enquanto observa). */
+    fun <T> medir(nome: String, bloco: () -> T): T {
+        if (descricao == null) return bloco()
+        val antes = SystemClock.uptimeMillis()
+        try {
+            return bloco()
+        } finally {
+            partes[nome] = (partes[nome] ?: 0L) + (SystemClock.uptimeMillis() - antes)
+        }
+    }
 
     private val batida = object : Runnable {
         override fun run() {
@@ -62,6 +93,11 @@ class RegistroDosRetornosDoNavegador(private val activity: Activity, private val
         descricao = "fora=${fora}s; $tipo; abas=$totalDeAbas; páginas vivas=$paginasVivas; " +
             "páginas encerradas pelo Android=$paginasEncerradas"
         abasQueCarregaram.clear()
+        partes.clear()
+        mensagemMaisLenta = ""
+        duracaoDaMaisLenta = 0L
+        inicioDaMensagem = 0L
+        Looper.getMainLooper().setMessageLogging(impressora)
         maiorTravamento = 0L
         inicio = SystemClock.uptimeMillis()
         ultimaBatida = inicio
@@ -77,10 +113,13 @@ class RegistroDosRetornosDoNavegador(private val activity: Activity, private val
         principal.removeCallbacks(batida)
         val texto = descricao ?: return
         descricao = null
+        Looper.getMainLooper().setMessageLogging(null)
         val observado = (SystemClock.uptimeMillis() - inicio) / 1000
         val linha = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()) +
             " janela=$slot; $texto; em ${observado}s: abas que carregaram=${abasQueCarregaram.size}, " +
-            "maior travamento da tela=${maiorTravamento}ms"
+            "maior travamento da tela=${maiorTravamento}ms" +
+            "; tarefa mais lenta=${duracaoDaMaisLenta}ms ($mensagemMaisLenta)" +
+            partes.entries.joinToString("") { "; ${it.key}=${it.value}ms" }
         Log.i("ChromeBrothersRetorno", linha)
         gravador.execute {
             runCatching {
@@ -88,6 +127,13 @@ class RegistroDosRetornosDoNavegador(private val activity: Activity, private val
                 arquivo.writeText((antigas.takeLast(LINHAS - 1) + linha).joinToString("\n", postfix = "\n"))
             }
         }
+    }
+
+    /** ">>>>> Dispatching to Handler (android.view.Choreographer$FrameHandler) {…} Classe$Lambda: 0" → classe e alvo. */
+    private fun resumoDaMensagem(linha: String): String {
+        val handler = linha.substringAfter("Handler (", "").substringBefore(")").substringAfterLast('.')
+        val alvo = linha.substringAfter("} ", "").substringBeforeLast(":").trim().substringAfterLast('.')
+        return listOf(handler, alvo).filter { it.isNotBlank() }.joinToString(" / ").take(120)
     }
 
     private fun motivoDoFim(desde: Long): String {

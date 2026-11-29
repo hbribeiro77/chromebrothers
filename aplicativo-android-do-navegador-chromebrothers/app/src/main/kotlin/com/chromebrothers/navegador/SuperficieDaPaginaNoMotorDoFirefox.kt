@@ -414,6 +414,29 @@ class SuperficieDaPaginaNoMotorDoFirefox(
         sessao.setActive(true)
     }
 
+    /**
+     * A superfície de desenho (SurfaceView dentro do GeckoView) fica "visível" mesmo com a página
+     * escondida. Ao voltar ao app o Android recria a de todas as páginas vivas, e cada uma espera o
+     * compositor do motor na thread da tela: com 11 páginas, 750 ms de tela travada. Página escondida
+     * solta a dela ao sair do app e só a recria quando for mostrada.
+     */
+    fun soltarSuperficieDeDesenho() {
+        superficieDeDesenho()?.let { if (it.visibility != GONE) it.visibility = GONE }
+    }
+
+    fun recriarSuperficieDeDesenho() {
+        superficieDeDesenho()?.let { if (it.visibility != VISIBLE) it.visibility = VISIBLE }
+    }
+
+    private fun superficieDeDesenho(): android.view.SurfaceView? {
+        fun procurar(vista: android.view.View): android.view.SurfaceView? = when (vista) {
+            is android.view.SurfaceView -> vista
+            is android.view.ViewGroup -> (0 until vista.childCount).firstNotNullOfOrNull { procurar(vista.getChildAt(it)) }
+            else -> null
+        }
+        return procurar(visor)
+    }
+
     fun onPause() {
         ativa = false
         if (sessao.isOpen) sessao.setActive(false)
