@@ -21,6 +21,21 @@ object PreviaDaReferenciaDaGeracaoMcpNoVisor {
         else -> "jpg"
     }
 
-    /** Prévia de referência aberta no visor: só para conferir (sem arraste nem menu de mover/excluir). */
+    /**
+     * Prévia de referência aberta no visor. É uma cópia temporária: o toque longo dela tem menu próprio
+     * (sem mover nem excluir, que só mexeriam na cópia) e o arraste nunca volta para o próprio gerador.
+     */
     fun ehPrevia(uri: String): Boolean = uri.substringBefore('?').contains("/$PASTA/")
+
+    private fun partes(uri: String): List<String>? {
+        if (!ehPrevia(uri)) return null
+        val nome = uri.substringBefore('?').substringAfterLast('/').substringBeforeLast('.')
+        return nome.split('-').takeIf { it.size >= 4 && it[0] == "ref" }
+    }
+
+    /** Gerador dono da prévia ("imagem" / "video"), lido do nome do arquivo. */
+    fun tipo(uri: String): String? = partes(uri)?.get(1)
+
+    /** Posição da referência no pedido (0 = primeira). */
+    fun indice(uri: String): Int? = partes(uri)?.get(2)?.toIntOrNull()
 }

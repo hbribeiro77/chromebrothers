@@ -139,6 +139,10 @@ class GestorDasJanelasFlutuantesDaColecaoDoChatDoNavegador(
     fun uriDoVisorInternoAbertoNasJanelas(): String? =
         janelas.firstNotNullOfOrNull { it.uriDoVisorInternoAberto() }
 
+    fun fecharVisoresInternosNasJanelas() {
+        janelas.filter { it.uriDoVisorInternoAberto() != null }.forEach { it.fecharVisorDoVisualizadorDeMidia() }
+    }
+
     fun esconderVisorInternoDuranteArrasteNasJanelas() {
         janelas.forEach { it.esconderVisorInternoDuranteArraste() }
     }
@@ -484,6 +488,10 @@ class GestorDasJanelasFlutuantesDaColecaoDoChatDoNavegador(
     /** Janela da coleção mais acima sob o ponto (tela), ou null. */
     fun painelSobPonto(xNaTela: Float, yNaTela: Float): PainelDaColecaoFlutuanteDoChatDoNavegador? =
         janelas.findLast { it.contemPontoNaTela(xNaTela, yNaTela) }
+
+    /** Gerador MCP aberto do tipo pedido ("imagem"/"video"), o mais acima, ou null. */
+    fun geradorDoTipo(tipo: String): PainelDaColecaoFlutuanteDoChatDoNavegador? =
+        janelas.lastOrNull { it.tipoDoGeradorMcpAberto() == tipo }
 
     /** "imagem"/"video" se a janela sob o ponto mostra um gerador MCP; "" caso contrário. */
     fun tipoGeradorMcpSobPonto(xNaTela: Float, yNaTela: Float): String {

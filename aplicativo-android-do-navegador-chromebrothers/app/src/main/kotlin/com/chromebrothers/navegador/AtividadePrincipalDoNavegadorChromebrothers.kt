@@ -7787,6 +7787,12 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val uri = com.chromebrothers.navegador.regras.InterpretacaoDoCabecalhoRangeHttpParaMidiaDaColecao
             .uriSemParametroDeMiniatura(uriTexto)
         if (uri.isBlank()) return
+        val previa = com.chromebrothers.navegador.regras.PreviaDaReferenciaDaGeracaoMcpNoVisor
+        val indiceDaPrevia = previa.indice(uri)
+        val geradorDaPrevia = previa.tipo(uri)?.let { tipo ->
+            if (::painelDaColecao.isInitialized) painelDaColecao.geradorDoTipo(tipo) else null
+        }
+        val ehPrevia = previa.ehPrevia(uri)
         val dialogo = Dialog(this)
         val raiz = layoutInflater.inflate(
             R.layout.layout_caixa_de_opcoes_da_midia_do_componente_no_toque_longo_do_navegador,
@@ -7807,6 +7813,12 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             }
         }
         fun fechar() = dialogo.dismiss()
+        if (ehPrevia) {
+            // Já está no visor, e a cópia temporária não é para mover nem excluir.
+            raiz.findViewById<TextView>(R.id.titulo_da_caixa_de_opcoes_da_midia_do_componente)
+                .setText(R.string.titulo_da_referencia_da_geracao_no_toque_longo)
+            raiz.findViewById<View>(R.id.botao_abrir_midia_do_componente_no_visor_pelo_toque_longo).visibility = View.GONE
+        }
         raiz.findViewById<Button>(R.id.botao_abrir_midia_do_componente_no_visor_pelo_toque_longo)
             .setOnClickListener {
                 fechar()
@@ -7829,7 +7841,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             }
         raiz.findViewById<Button>(R.id.botao_mover_midia_do_componente_para_a_galeria_pelo_toque_longo).apply {
             // Só mídia gerada guardada dentro do app (o resto já está numa pasta pública).
-            visibility = if (com.chromebrothers.navegador.regras.MovimentoDaMidiaGeradaParaAGaleria.podeMover(uri)) {
+            visibility = if (!ehPrevia && com.chromebrothers.navegador.regras.MovimentoDaMidiaGeradaParaAGaleria.podeMover(uri)) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -7839,9 +7851,19 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 moverMidiasGeradasParaAGaleria(listOf(uri))
             }
         }
-        raiz.findViewById<Button>(R.id.botao_excluir_midia_do_componente_pelo_toque_longo)
-            .setOnClickListener {
+        raiz.findViewById<Button>(R.id.botao_excluir_midia_do_componente_pelo_toque_longo).apply {
+            if (ehPrevia) {
+                setText(R.string.tirar_referencia_da_geracao_no_toque_longo)
+                visibility = if (indiceDaPrevia != null && geradorDaPrevia != null) View.VISIBLE else View.GONE
+            }
+        }.setOnClickListener {
                 fechar()
+                if (ehPrevia) {
+                    val indice = indiceDaPrevia ?: return@setOnClickListener
+                    // Tirou: as outras prévias mudam de posição, então o visor fecha.
+                    geradorDaPrevia?.pedirParaTirarReferencia(indice) { fecharVisoresDeImagem() }
+                    return@setOnClickListener
+                }
                 CaixaDeConfirmacaoDoNavegador.mostrar(
                     activity = this,
                     titulo = CaixaDeConfirmacaoDoNavegador.tituloDeExcluir(1),
@@ -7873,6 +7895,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         if (::painelDaColecao.isInitialized) {
             painelDaColecao.destacarCartaDoVisualizadorNasJanelas(uri)
         }
+    }
+
+    private fun fecharVisoresDeImagem() {
+        visorExternoDaGavetaCriado?.takeIf { it.estaAberto() }?.fechar()
+        if (::painelDaColecao.isInitialized) painelDaColecao.fecharVisoresInternosNasJanelas()
     }
 
     private fun abrirImagemDoComponenteNoVisorOuEditor(uriTexto: String, noEditor: Boolean): String {
@@ -8744,7 +8771,13 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         arrasteNasceuNoVisualizador = !arrasteNasceuNoVisor &&
             ::painelDaColecao.isInitialized &&
             painelDaColecao.pontoSobreVisualizadorDeMidia(xNaTela, yNaTela)
-        if (::painelDaColecao.isInitialized && painelDaColecao.tipoGeradorMcpSobPonto(xNaTela, yNaTela).isNotEmpty()) {
+        val tipoDaPrevia = com.chromebrothers.navegador.regras.PreviaDaReferenciaDaGeracaoMcpNoVisor.tipo(uriCheia)
+        if (::painelDaColecao.isInitialized && tipoDaPrevia != null) {
+            // Referência aberta no visor: voltar para o próprio gerador só a duplicaria.
+            geradorDeOrigemDoArraste = painelDaColecao.geradorDoTipo(tipoDaPrevia)?.also {
+                it.comecarArrasteDesteGerador(yInicioNaTela = null, nuncaAceita = true)
+            }
+        } else if (::painelDaColecao.isInitialized && painelDaColecao.tipoGeradorMcpSobPonto(xNaTela, yNaTela).isNotEmpty()) {
             geradorDeOrigemDoArraste = painelDaColecao.painelSobPonto(xNaTela, yNaTela)?.also {
                 it.comecarArrasteDesteGerador(yNaTela.takeUnless { arrasteNasceuNoVisor })
             }
@@ -8798,8 +8831,6 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
 
     /** Toque longo na foto de um visor de imagem: mesmo fantasma da grade (já com a miniatura em memória). */
     private fun iniciarArrasteFantasmaDoVisorDeImagem(uri: String, xNaTela: Float, yNaTela: Float) {
-        // Prévia de referência do gerador MCP é só para conferir: sem arraste nem menu de mover/excluir.
-        if (com.chromebrothers.navegador.regras.PreviaDaReferenciaDaGeracaoMcpNoVisor.ehPrevia(uri)) return
         iniciarFantasmaDoArrasteDeImagemDoComponenteComMiniatura(
             uri,
             xNaTela,
@@ -9135,10 +9166,13 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     private fun imagemDoSiteSobreOVisualizador(xNaTela: Float, yNaTela: Float): Boolean =
         com.chromebrothers.navegador.regras.DestinoDoArrasteDoComponenteDaColecaoParaMcpEditorOuPagina
             .deveSalvarNoVisualizador(
-                veioDaPagina = arrasteDeImagemVeioDaPagina,
+                veioDaPagina = arrasteDeImagemVeioDaPagina || arrasteEhDePreviaDeReferencia(),
                 soltouSobreVisualizador = ::painelDaColecao.isInitialized &&
                     painelDaColecao.pontoSobreVisualizadorDeMidia(xNaTela, yNaTela),
             )
+
+    private fun arrasteEhDePreviaDeReferencia(): Boolean =
+        uriDoArrasteDeImagemDoComponente?.let { com.chromebrothers.navegador.regras.PreviaDaReferenciaDaGeracaoMcpNoVisor.ehPrevia(it) } == true
 
     /** Mídia gerada vinda de fora do Visualizador (MCP, visor): soltar nele move para a pasta pública. */
     private fun midiaGeradaDoArrastePodeMover(uriCheia: String): Boolean =
@@ -9194,6 +9228,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             .estaNaZonaDeCancelar(
                 // Imagem do site sobre o Visualizador não cancela: salva. Mídia gerada de fora: move.
                 editorDeImagemAberto = editorDeImagemAberto() && !arrasteDeImagemVeioDaPagina &&
+                    !arrasteEhDePreviaDeReferencia() &&
                     !midiaGeradaSobreOVisualizador(xNaTela, yNaTela),
                 tipoGeradorMcp = tipoMcp,
                 sobreJanelaDaColecao = ::painelDaColecao.isInitialized &&
@@ -9386,7 +9421,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                         soltouSobreJanelaDaColecaoNaoMcp = soltouSobreColecaoNaoMcp,
                         editavelProximoNaPagina = verdeIndicavaColar,
                         pontoSobrePagina = coordsNaPagina != null && !soltouSobreColecaoNaoMcp,
-                        veioDaPagina = veioDaPagina,
+                        // A prévia é cópia temporária: no Visualizador salva uma cópia, como imagem de site.
+                        veioDaPagina = veioDaPagina || com.chromebrothers.navegador.regras.PreviaDaReferenciaDaGeracaoMcpNoVisor.ehPrevia(uriCheia),
                         soltouSobreVisualizador = ::painelDaColecao.isInitialized &&
                             painelDaColecao.pontoSobreVisualizadorDeMidia(xNaTela, yNaTela),
                         midiaGeradaPodeMover = midiaGeradaDoArrastePodeMover(uriCheia),

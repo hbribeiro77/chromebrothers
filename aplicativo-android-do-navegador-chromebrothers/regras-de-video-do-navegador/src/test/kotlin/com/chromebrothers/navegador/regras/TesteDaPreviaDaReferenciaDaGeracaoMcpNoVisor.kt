@@ -32,4 +32,12 @@ class TesteDaPreviaDaReferenciaDaGeracaoMcpNoVisor {
         assertFalse(regra.ehPrevia("file:///data/user/0/app/files/imagens-mcp/a.jpg"))
         assertFalse(regra.ehPrevia("content://media/external/images/media/12"))
     }
+
+    @Test
+    fun leGeradorEPosicaoDoNomeDaPrevia() {
+        val uri = "file:///data/user/0/app/cache/previas-de-referencia/" + regra.nomeDoArquivo("video", 2, 99L, "png")
+        assertEquals("video", regra.tipo(uri))
+        assertEquals(2, regra.indice(uri))
+        assertEquals(null, regra.indice("file:///data/user/0/app/files/imagens-mcp/ref-imagem-1-2.jpg"))
+    }
 }

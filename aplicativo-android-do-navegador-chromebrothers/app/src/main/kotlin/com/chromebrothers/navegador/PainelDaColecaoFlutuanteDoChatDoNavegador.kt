@@ -124,8 +124,6 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
             aoMudarIndice = { uri -> destacarCartaDoVisualizador(uri) },
             aoFechar = { avisarImagemNoVisorAoComponente(null) },
             aoToqueLongo = toque@{ uri, x, y ->
-                // Prévia de referência é só para conferir: sem arraste nem menu de mover/excluir.
-                if (com.chromebrothers.navegador.regras.PreviaDaReferenciaDaGeracaoMcpNoVisor.ehPrevia(uri)) return@toque
                 aoIniciarArrasteComMiniatura?.invoke(
                     uri,
                     x,
@@ -1207,6 +1205,23 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
     /** "imagem" | "video" quando esta janela mostra um gerador MCP; vazio caso contrário. */
     fun tipoDoGeradorMcpAberto(): String = tipoDoGeradorMcpAtual()
 
+    /** "Tirar referência" do menu da prévia: mesma confirmação do "×"; [depois] só se tirou. */
+    fun pedirParaTirarReferencia(indice: Int, depois: () -> Unit) {
+        val servico = servicoDeGeracaoDeImagemViaMcp ?: return
+        val tipo = tipoDasReferencias()
+        val textos = com.chromebrothers.navegador.regras.ConfirmacaoDeTirarReferenciaDaGeracaoMcp
+        if (encerrada) return
+        CaixaDeConfirmacaoDoNavegador.mostrar(
+            activity = activity,
+            titulo = textos.tituloDeUma(),
+            mensagem = textos.mensagemDeUma(indice),
+            textoConfirmar = textos.CONFIRMAR,
+        ) {
+            entregarImagemDeReferenciaDaGeracao(servico.limparReferenciaNoIndice(tipo, indice))
+            depois()
+        }
+    }
+
     /** Lista de referências do serviço que pertence a esta janela ("imagem" quando não é gerador). */
     fun tipoDasReferencias(): String =
         tipoDoGeradorMcpAtual().ifBlank {
@@ -1831,14 +1846,18 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
     private var zonaDeReferenciaIndisponivel = false
     private var destaqueDaZonaDeReferencia = false
     private var faixaDeReferencia: TextView? = null
+    private var arrasteNuncaVoltaParaEsteGerador = false
 
     /** @param yInicioNaTela null quando a foto veio do visor por cima do painel (não conta de onde saiu). */
-    fun comecarArrasteDesteGerador(yInicioNaTela: Float?) {
+    fun comecarArrasteDesteGerador(yInicioNaTela: Float?, nuncaAceita: Boolean = false) {
+        arrasteNuncaVoltaParaEsteGerador = nuncaAceita
         arrasteDesteGerador = true
         val geracao = ++geracaoDoArrasteDesteGerador
         val origem = IntArray(2)
         webDaPagina.getLocationOnScreen(origem)
         yInicioNaZonaDeReferencia = yInicioNaTela?.minus(origem[1])
+        // Prévia de referência: nenhuma parte do gerador aceita, nem precisa medir.
+        if (nuncaAceita) return
         // A página ainda pode terminar de rolar quando o toque longo vira arraste: mede de novo.
         longArrayOf(0L, 250L, 700L).forEach { atraso ->
             webDaPagina.postDelayed({ medirZonaDeReferencia(geracao) }, atraso)
@@ -1875,11 +1894,13 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
         baseDaZonaDeReferencia = null
         yInicioNaZonaDeReferencia = null
         zonaDeReferenciaIndisponivel = false
+        arrasteNuncaVoltaParaEsteGerador = false
         faixaDeReferencia?.let { (it.parent as? ViewGroup)?.removeView(it) }
         faixaDeReferencia = null
     }
 
     fun pontoAceitaReferenciaNoArrasteDesteGerador(yNaTela: Float): Boolean {
+        if (arrasteDesteGerador && arrasteNuncaVoltaParaEsteGerador) return false
         if (!arrasteDesteGerador || zonaDeReferenciaIndisponivel) return true
         val origem = IntArray(2)
         webDaPagina.getLocationOnScreen(origem)
