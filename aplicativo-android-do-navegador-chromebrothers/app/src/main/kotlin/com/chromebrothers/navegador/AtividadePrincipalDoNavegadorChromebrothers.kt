@@ -1898,6 +1898,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         botaoNovaAbaNaGestao.setOnClickListener { fecharGerenciadorDeAbas { abrirNovaAba() } }
         botaoNovaJanelaNaGestao.setOnClickListener { fecharGerenciadorDeAbas { abrirNovaJanela() } }
         botaoFecharGestao.setOnClickListener { fecharGerenciadorDeAbas() }
+        prepararAcoesEmLoteNaGestao()
         botaoFixar.setOnClickListener { alternarAtalhoDaPaginaAtual() }
         botaoComputador.setOnClickListener { alternarVersaoParaComputador() }
         aplicarAparencia()
@@ -2709,7 +2710,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             )
         }
         gravacaoDasAbas.gravar(JanelaSalvaDoNavegador(abas, ativa))
-        miniaturasDasAbas?.limpar(abas.mapNotNull { it.miniatura }.toSet())
+        miniaturasDasAbas?.limpar(abas.mapNotNull { it.miniatura }.toSet() + miniaturasReservadasParaDesfazer)
     }
 
     private fun alternarRestaurarAbasAoAbrir() {
@@ -4733,7 +4734,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         copiarEnderecoDoLink(endereco)
     }
 
-    private fun fecharAba(id: Long) {
+    /** [emLote]: quem chamou já escolheu a aba ativa e redesenha tudo no fim (fecharAbasEmLote). */
+    private fun fecharAba(id: Long, emLote: Boolean = false) {
         // Aba Visor: fecha o que mora nela e volta para a aba de onde veio (se ainda existe).
         var voltarPara: Long? = null
         val fechouAAtiva = gestao.idDaAbaAtiva == id
@@ -4769,6 +4771,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 pagina.webView.destroy()
             }
         }
+        if (emLote) return
         if (!paginas.containsKey(novaAtiva) && !abasAindaNaoCarregadas.containsKey(novaAtiva)) {
             val aba = gestao.ativa() ?: return
             criarPagina(aba.id, aba.endereco)
@@ -5489,6 +5492,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             .withEndAction {
                 if (isDestroyed) return@withEndAction
                 painelGerenciador.visibility = View.GONE
+                selecaoNaGestao = null
                 miniaturasDasAbas?.soltarLidas()
                 painelGerenciador.alpha = 1f
                 painelGerenciador.translationY = 0f
@@ -5570,6 +5574,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
 
     private fun desenharGerenciadorDeAbas() {
         gradeDeAbas.removeAllViews()
+        selecaoNaGestao?.retainAll(gestao.listar().map { it.id }.toSet())
+        atualizarCabecalhosDaGestao()
         val paleta = paletaAtual()
         val largura = painelGerenciador.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val passo = (320 * resources.displayMetrics.density).toInt()
@@ -5620,8 +5626,324 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             cartao.setOnClickListener {
                 fecharGerenciadorDeAbas { mostrarAba(aba.id) }
             }
+            cartao.setOnLongClickListener {
+                mostrarOpcoesDoCartaoNaGestao(aba.id)
+                true
+            }
+            selecaoNaGestao?.let { selecao ->
+                val marcada = aba.id in selecao
+                titulo.text = if (marcada) "✓  ${aba.titulo}" else aba.titulo
+                if (marcada) titulo.setTextColor(paleta.destaque)
+                cartao.findViewById<ImageButton>(R.id.botao_fechar_cartao_da_aba).visibility = View.INVISIBLE
+                cartao.background = fundoDoCartaoNaSelecao(paleta, marcada)
+                cartao.alpha = if (marcada || selecao.isEmpty()) 1f else 0.72f
+                val alternar = View.OnClickListener {
+                    if (!selecao.remove(aba.id)) selecao.add(aba.id)
+                    desenharGerenciadorDeAbas()
+                }
+                cartao.setOnClickListener(alternar)
+                cartao.setOnLongClickListener {
+                    alternar.onClick(it)
+                    true
+                }
+            }
             gradeDeAbas.addView(cartao, parametrosDoCartao())
         }
+    }
+
+    private fun fundoDoCartaoNaSelecao(paleta: PaletaDaInterfaceDoNavegadorChromebrothers, marcada: Boolean): GradientDrawable {
+        val densidade = resources.displayMetrics.density
+        return GradientDrawable().apply {
+            setColor(if (marcada) androidx.core.graphics.ColorUtils.blendARGB(paleta.fundoDaBarra, paleta.destaque, 0.18f) else paleta.fundoDaBarra)
+            cornerRadius = 18f * densidade
+            setStroke(((if (marcada) 3f else 1f) * densidade).toInt().coerceAtLeast(1), if (marcada) paleta.destaque else paleta.textoSuave)
+        }
+    }
+
+    // ---- Gestão de abas: seleção, fechar em lote, fechar todas e desfazer ----
+
+    /** null = fora do modo de seleção. */
+    private var selecaoNaGestao: MutableSet<Long>? = null
+    private lateinit var cabecalhoNormalDaGestao: LinearLayout
+    private lateinit var cabecalhoDaSelecaoNaGestao: LinearLayout
+    private lateinit var textoDaSelecaoNaGestao: TextView
+    /** Miniaturas das abas que o "Desfazer" ainda pode trazer de volta: a limpeza do disco não as apaga. */
+    private val miniaturasReservadasParaDesfazer = mutableSetOf<String>()
+    private var avisoDeDesfazer: com.google.android.material.snackbar.Snackbar? = null
+
+    private fun prepararAcoesEmLoteNaGestao() {
+        val densidade = resources.displayMetrics.density
+        fun botaoDeTexto(texto: String, aoTocar: () -> Unit) = TextView(this).apply {
+            text = texto
+            textSize = 15f
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding((12 * densidade).toInt(), 0, (12 * densidade).toInt(), 0)
+            val fundo = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, fundo, true)
+            setBackgroundResource(fundo.resourceId)
+            setOnClickListener { aoTocar() }
+        }
+        val altura = (48 * densidade).toInt()
+        cabecalhoNormalDaGestao = botaoFecharGestao.parent as LinearLayout
+        val antesDoFechar = cabecalhoNormalDaGestao.indexOfChild(botaoFecharGestao)
+        cabecalhoNormalDaGestao.addView(
+            botaoDeTexto("Selecionar") { entrarNaSelecaoNaGestao(null) }.apply { tag = "acao-da-gestao" },
+            antesDoFechar,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, altura),
+        )
+        cabecalhoNormalDaGestao.addView(
+            botaoDeTexto("Fechar todas") { confirmarFecharTodasAsAbas() }.apply { tag = "fechar-todas" },
+            antesDoFechar + 1,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, altura),
+        )
+        textoDaSelecaoNaGestao = TextView(this).apply {
+            textSize = 17f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding((8 * densidade).toInt(), 0, (8 * densidade).toInt(), 0)
+        }
+        cabecalhoDaSelecaoNaGestao = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            addView(
+                ImageButton(this@AtividadePrincipalDoNavegadorChromebrothers).apply {
+                    setImageResource(R.drawable.icone_fechar_aba_do_navegador_chromebrothers)
+                    contentDescription = "Sair da seleção"
+                    background = null
+                    setPadding((12 * densidade).toInt(), (12 * densidade).toInt(), (12 * densidade).toInt(), (12 * densidade).toInt())
+                    tag = "icone"
+                    setOnClickListener { sairDaSelecaoNaGestao() }
+                },
+                LinearLayout.LayoutParams(altura, altura),
+            )
+            addView(textoDaSelecaoNaGestao, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            listOf(
+                botaoDeTexto("Todas") { alternarSelecionarTodasNaGestao() }.apply { tag = "todas" },
+                botaoDeTexto("Copiar endereços") { copiarEnderecosDaSelecaoNaGestao() },
+                botaoDeTexto("Favoritos") { favoritarSelecaoNaGestao() },
+                botaoDeTexto("Fechar") { fecharSelecaoNaGestao() }.apply { tag = "fechar" },
+            ).forEach { addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, altura)) }
+        }
+        painelGerenciador.addView(
+            cabecalhoDaSelecaoNaGestao,
+            painelGerenciador.indexOfChild(cabecalhoNormalDaGestao) + 1,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (56 * densidade).toInt()),
+        )
+    }
+
+    private fun entrarNaSelecaoNaGestao(comAba: Long?) {
+        selecaoNaGestao = mutableSetOf<Long>().apply { comAba?.let { add(it) } }
+        desenharGerenciadorDeAbas()
+    }
+
+    private fun sairDaSelecaoNaGestao() {
+        selecaoNaGestao = null
+        desenharGerenciadorDeAbas()
+    }
+
+    /** Cabeçalho certo (normal ou da seleção) e as cores do tema. Chamado a cada desenho da grade. */
+    private fun atualizarCabecalhosDaGestao() {
+        if (!::cabecalhoDaSelecaoNaGestao.isInitialized) return
+        val paleta = paletaAtual()
+        val selecao = selecaoNaGestao
+        cabecalhoNormalDaGestao.visibility = if (selecao == null) View.VISIBLE else View.GONE
+        cabecalhoDaSelecaoNaGestao.visibility = if (selecao == null) View.GONE else View.VISIBLE
+        (0 until cabecalhoNormalDaGestao.childCount).map { cabecalhoNormalDaGestao.getChildAt(it) }.forEach { vista ->
+            when (vista.tag) {
+                "acao-da-gestao" -> (vista as TextView).setTextColor(paleta.destaque)
+                "fechar-todas" -> (vista as TextView).setTextColor(CaixaDeConfirmacaoDoNavegador.COR_DE_EXCLUIR)
+            }
+        }
+        if (selecao == null) return
+        val total = gestao.listar().size
+        textoDaSelecaoNaGestao.setTextColor(paleta.texto)
+        textoDaSelecaoNaGestao.text = when (selecao.size) {
+            0 -> "Toque nas abas para selecionar"
+            1 -> "1 selecionada"
+            else -> "${selecao.size} selecionadas"
+        }
+        (0 until cabecalhoDaSelecaoNaGestao.childCount).map { cabecalhoDaSelecaoNaGestao.getChildAt(it) }.forEach { vista ->
+            when {
+                vista.tag == "icone" -> (vista as ImageButton).imageTintList = ColorStateList.valueOf(paleta.icone)
+                vista === textoDaSelecaoNaGestao -> Unit
+                vista is TextView -> {
+                    if (vista.tag == "todas") vista.text = if (selecao.size == total && total > 0) "Limpar" else "Todas"
+                    val ativa = vista.tag == "todas" || selecao.isNotEmpty()
+                    vista.isEnabled = ativa
+                    vista.alpha = if (ativa) 1f else 0.4f
+                    vista.setTextColor(if (vista.tag == "fechar") CaixaDeConfirmacaoDoNavegador.COR_DE_EXCLUIR else paleta.destaque)
+                }
+            }
+        }
+    }
+
+    private fun alternarSelecionarTodasNaGestao() {
+        val selecao = selecaoNaGestao ?: return
+        val todas = gestao.listar().map { it.id }
+        if (selecao.size == todas.size) selecao.clear() else selecao.addAll(todas)
+        desenharGerenciadorDeAbas()
+    }
+
+    private fun copiarEnderecosDaSelecaoNaGestao() {
+        val selecao = selecaoNaGestao?.takeIf { it.isNotEmpty() } ?: return
+        val texto = com.chromebrothers.navegador.regras.AcoesEmLoteNaGestaoDeAbas.enderecosParaCopiar(gestao.listar(), selecao)
+        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("endereços", texto))
+        Toast.makeText(this, if (selecao.size == 1) "Endereço copiado" else "${selecao.size} endereços copiados", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun favoritarSelecaoNaGestao() {
+        val selecao = selecaoNaGestao?.takeIf { it.isNotEmpty() } ?: return
+        val abas = gestao.listar().filter { it.id in selecao && !EnderecoDaPaginaInicialDoNavegadorChromebrothers.eh(it.endereco) }
+        if (abas.isEmpty()) {
+            Toast.makeText(this, "Página inicial não vai para os favoritos", Toast.LENGTH_SHORT).show()
+            return
+        }
+        EdicaoDeFavoritoDoNavegador.escolherPasta(this, null) { pasta ->
+            val favoritos = FavoritosDoNavegadorChromebrothers
+            val antes = favoritos.atual().itens.size
+            favoritos.alterar { colecao ->
+                abas.fold(colecao) { acc, aba ->
+                    val endereco = paginas[aba.id]?.webView?.url?.takeIf { it.isNotBlank() } ?: aba.endereco
+                    acc.adicionarPagina(favoritos.novoId(), aba.titulo, endereco, pasta, System.currentTimeMillis())
+                }
+            }
+            val novas = favoritos.atual().itens.size - antes
+            val repetidas = abas.size - novas
+            Toast.makeText(
+                this,
+                buildString {
+                    append(if (novas == 1) "1 página salva nos favoritos" else "$novas páginas salvas nos favoritos")
+                    if (repetidas > 0) append(" ($repetidas já estava${if (repetidas == 1) "" else "m"} salva${if (repetidas == 1) "" else "s"})")
+                },
+                Toast.LENGTH_SHORT,
+            ).show()
+            sairDaSelecaoNaGestao()
+        }
+    }
+
+    private fun fecharSelecaoNaGestao() {
+        val selecao = selecaoNaGestao?.toSet()?.takeIf { it.isNotEmpty() } ?: return
+        selecaoNaGestao = null
+        fecharAbasEmLote(selecao)
+    }
+
+    private fun confirmarFecharTodasAsAbas() {
+        val total = gestao.listar().size
+        CaixaDeConfirmacaoDoNavegador.mostrar(
+            activity = this,
+            titulo = if (total == 1) "Fechar a aba?" else "Fechar as $total abas?",
+            mensagem = "Fica uma aba nova aberta. Dá para desfazer por alguns segundos.",
+            textoConfirmar = "Fechar todas",
+        ) { fecharAbasEmLote(gestao.listar().map { it.id }) }
+    }
+
+    private fun mostrarOpcoesDoCartaoNaGestao(id: Long) {
+        val abas = gestao.listar()
+        val doSite = com.chromebrothers.navegador.regras.AcoesEmLoteNaGestaoDeAbas.doMesmoSite(abas, id)
+        val outras = com.chromebrothers.navegador.regras.AcoesEmLoteNaGestaoDeAbas.outras(abas, id)
+        val opcoes = buildList {
+            add("Selecionar" to 0)
+            if (outras.isNotEmpty()) add("Fechar outras abas (${outras.size})" to 1)
+            if (doSite.size > 1) add("Fechar abas deste site (${doSite.size})" to 2)
+        }
+        CaixaDeEscolhaDoNavegador.mostrar(this, abas.firstOrNull { it.id == id }?.titulo.orEmpty().take(60), opcoes) { opcao ->
+            when (opcao) {
+                0 -> entrarNaSelecaoNaGestao(id)
+                1 -> fecharAbasEmLote(outras)
+                else -> fecharAbasEmLote(doSite)
+            }
+        }
+    }
+
+    /**
+     * Fecha várias abas de uma vez. Escolhe antes a que fica ativa (assim nenhuma aba ainda não
+     * carregada é carregada à toa no caminho) e guarda as fechadas para o "Desfazer".
+     */
+    private fun fecharAbasEmLote(ids: Collection<Long>) {
+        val todas = gestao.listar()
+        val fechando = ids.filter { id -> todas.any { it.id == id } }.toSet()
+        if (fechando.isEmpty()) return
+        val paraDesfazer = mutableListOf<Pair<Int, AbaSalvaDoNavegador>>()
+        var anonimas = 0
+        todas.forEachIndexed { indice, aba ->
+            if (aba.id !in fechando || aba.id == idDaAbaDoVisor) return@forEachIndexed
+            if (ehAbaAnonima(aba.id)) {
+                anonimas++
+                return@forEachIndexed
+            }
+            val vista = paginas[aba.id]?.webView
+            val pendente = abasAindaNaoCarregadas[aba.id]
+            paraDesfazer += indice to AbaSalvaDoNavegador(
+                titulo = aba.titulo,
+                endereco = vista?.url?.takeIf { it.isNotBlank() } ?: aba.endereco,
+                estadoDaSessao = vista?.estadoDaSessaoParaGravar() ?: pendente?.estadoDaSessao,
+                miniatura = miniaturaDaAbaNoDisco[aba.id],
+            )
+        }
+        paraDesfazer.mapNotNullTo(miniaturasReservadasParaDesfazer) { it.second.miniatura }
+        val sobrevivente = com.chromebrothers.navegador.regras.AcoesEmLoteNaGestaoDeAbas.ativaDepois(todas, gestao.idDaAbaAtiva, fechando)
+        var abaNova: Long? = null
+        if (sobrevivente == null) {
+            val nova = gestao.criarAba(titulo = getString(R.string.nova_aba))
+            criarPagina(nova.id, nova.endereco)
+            concluirMostrarAba(nova.id)
+            abaNova = nova.id
+        } else if (sobrevivente != gestao.idDaAbaAtiva) {
+            garantirPaginaDaAba(sobrevivente)
+            concluirMostrarAba(sobrevivente)
+        }
+        fechando.forEach { fecharAba(it, emLote = true) }
+        desenharAbas()
+        if (painelGerenciador.visibility == View.VISIBLE) desenharGerenciadorDeAbas()
+        agendarGravacaoDasAbas()
+        mostrarAvisoDeDesfazer(paraDesfazer, fechando.size, anonimas, abaNova)
+    }
+
+    private fun mostrarAvisoDeDesfazer(
+        paraDesfazer: List<Pair<Int, AbaSalvaDoNavegador>>,
+        fechadas: Int,
+        anonimas: Int,
+        abaNova: Long?,
+    ) {
+        avisoDeDesfazer?.dismiss()
+        val raiz = findViewById<View>(R.id.raiz_do_navegador) ?: return
+        val reservadas = paraDesfazer.mapNotNull { it.second.miniatura }
+        val aviso = com.google.android.material.snackbar.Snackbar.make(
+            raiz,
+            com.chromebrothers.navegador.regras.AcoesEmLoteNaGestaoDeAbas.textoDoDesfazer(fechadas, anonimas),
+            7_000,
+        )
+        if (paraDesfazer.isNotEmpty()) aviso.setAction("Desfazer") { desfazerFechamentoEmLote(paraDesfazer, abaNova) }
+        aviso.addCallback(object : com.google.android.material.snackbar.Snackbar.Callback() {
+            override fun onDismissed(barra: com.google.android.material.snackbar.Snackbar?, evento: Int) {
+                miniaturasReservadasParaDesfazer.removeAll(reservadas.toSet())
+                if (avisoDeDesfazer === barra) avisoDeDesfazer = null
+            }
+        })
+        // Acima do painel da gestão de abas e de tudo o mais.
+        aviso.view.elevation = 96f * resources.displayMetrics.density
+        avisoDeDesfazer = aviso
+        aviso.show()
+    }
+
+    /** As abas voltam no lugar, sem carregar (cada uma carrega ao ser aberta, com voltar e avançar). */
+    private fun desfazerFechamentoEmLote(paraDesfazer: List<Pair<Int, AbaSalvaDoNavegador>>, abaNova: Long?) {
+        var primeira: Long? = null
+        paraDesfazer.sortedBy { it.first }.forEach { (indice, salva) ->
+            val aba = gestao.inserir(salva.titulo, salva.endereco, indice)
+            abasAindaNaoCarregadas[aba.id] = salva
+            salva.miniatura?.let { miniaturaDaAbaNoDisco[aba.id] = it }
+            if (primeira == null) primeira = aba.id
+        }
+        // A aba nova que o "fechar todas" abriu sai, se ninguém mexeu nela.
+        val nova = abaNova?.let { id -> paginas[id]?.takeIf { gestao.listar().any { it.id == id } } }
+        if (nova != null && EnderecoDaPaginaInicialDoNavegadorChromebrothers.eh(nova.webView.url ?: EnderecoDaPaginaInicialDoNavegadorChromebrothers.URL)) {
+            primeira?.let { garantirPaginaDaAba(it); concluirMostrarAba(it) }
+            fecharAba(nova.id, emLote = true)
+        }
+        desenharAbas()
+        if (painelGerenciador.visibility == View.VISIBLE) desenharGerenciadorDeAbas()
+        agendarGravacaoDasAbas()
     }
 
     private fun fundoDoCartao(cor: Int, ativa: Boolean): GradientDrawable {
@@ -6459,7 +6781,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             return
         }
         if (painelGerenciador.visibility == View.VISIBLE) {
-            fecharGerenciadorDeAbas()
+            if (selecaoNaGestao != null) sairDaSelecaoNaGestao() else fecharGerenciadorDeAbas()
             return
         }
         if (listaDeSugestoesEstaoVisiveis()) {

@@ -81,6 +81,13 @@ class GestaoDeAbasDoNavegadorChromebrothers(
         return true
     }
 
+    /** "Desfazer" do fechar em lote: a aba volta na posição em que estava (sem mudar a ativa). */
+    fun inserir(titulo: String, endereco: String, indice: Int): AbaDoNavegadorChromebrothers {
+        val aba = AbaDoNavegadorChromebrothers(proximoId++, titulo.ifBlank { tituloDaAbaNova }, endereco)
+        abas.add(indice.coerceIn(0, abas.size), aba)
+        return aba
+    }
+
     fun fechar(id: Long): Long {
         val indice = abas.indexOfFirst { it.id == id }
         if (indice < 0) return idDaAbaAtiva
