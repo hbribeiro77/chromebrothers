@@ -34,8 +34,14 @@ import java.util.concurrent.atomic.AtomicInteger
 class SuperficieDaPaginaNoMotorDoFirefox(
     context: Context,
     sessaoExistente: GeckoSession? = null,
+    /** Aba anônima: cookies, cache e armazenamento à parte, apagados quando a última aba anônima fecha. */
+    privada: Boolean = false,
 ) : FrameLayout(context) {
-    val sessao: GeckoSession = sessaoExistente ?: GeckoSession()
+    val sessao: GeckoSession = sessaoExistente
+        ?: GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(privada).build())
+
+    /** Popup de uma aba anônima herda o modo (onNewSession copia os ajustes da sessão). */
+    val ehPrivada: Boolean get() = sessao.settings.usePrivateMode
 
     /** Pede ao site para sair da tela cheia (voltar do Android, troca de aba). */
     fun sairDaTelaCheia() {

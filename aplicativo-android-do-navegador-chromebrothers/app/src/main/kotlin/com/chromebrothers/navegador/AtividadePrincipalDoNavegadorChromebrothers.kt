@@ -361,7 +361,10 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     private val menuDoLinkDaPagina by lazy {
         MenuDoToqueLongoNoLinkDaPaginaDoNavegadorChromebrothers(
             activity = this,
-            aoAbrirEmNovaAba = { endereco -> abrirLinkEmNovaAba(endereco) },
+            // Link de uma aba anônima abre em outra aba anônima, como no Chrome.
+            aoAbrirEmNovaAba = { endereco ->
+                if (ehAbaAnonima(gestao.idDaAbaAtiva)) abrirNovaAbaAnonima(endereco) else abrirLinkEmNovaAba(endereco)
+            },
             aoAbrirEmNovaJanela = { endereco -> abrirNovaJanela(endereco) },
             aoCopiar = { endereco -> copiarEnderecoDoLink(endereco) },
         )
@@ -2683,13 +2686,18 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         if (!::gravacaoDasAbas.isInitialized || !preferencias.restaurarAbasAoAbrir) return
         // A aba Visor não é gravada: só faz sentido com uma mídia aberta.
         val (idsParaGravar, ativa) = com.chromebrothers.navegador.regras.AbaDoVisorDeMidiaDoNavegador.paraGravar(
-            ids = gestao.listar().map { it.id },
+            // Abas anônimas não voltam quando o app reabre.
+            ids = gestao.listar().map { it.id }.filterNot { ehAbaAnonima(it) },
             idAtiva = gestao.idDaAbaAtiva,
             idDoVisor = idDaAbaDoVisor,
             idDeOndeVeio = idDaAbaDeOndeVeioOVisor,
         )
         val lista = gestao.listar().filter { it.id in idsParaGravar }
-        if (lista.isEmpty()) return
+        if (lista.isEmpty()) {
+            // Só restaram abas anônimas: não há o que reabrir (a lista antiga ficaria velha).
+            if (gestao.listar().isNotEmpty()) gravacaoDasAbas.apagar()
+            return
+        }
         val abas = lista.map { aba ->
             val vista = paginas[aba.id]?.webView
             val pendente = abasAindaNaoCarregadas[aba.id]
@@ -2838,6 +2846,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             incluir(ControleDaBarraDoNavegador.INICIO, idInicio, R.string.pagina_inicial)
             incluir(ControleDaBarraDoNavegador.NOVA_ABA_NA_FAIXA, idNovaAba, R.string.nova_aba)
             menu.add(0, idNovaJanela, 0, R.string.nova_janela_do_navegador)
+            val idNovaAbaAnonima = View.generateViewId()
+            menu.add(0, idNovaAbaAnonima, 0, R.string.nova_aba_anonima_no_menu)
             val idHistorico = View.generateViewId()
             menu.add(0, idHistorico, 0, R.string.historico_no_menu)
             val idFavoritos = View.generateViewId()
@@ -2943,6 +2953,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 when (item.itemId) {
                     idAvancar -> avancarNaPagina()
                     idHistorico -> abrirTelaDoHistorico()
+                    idNovaAbaAnonima -> abrirNovaAbaAnonima()
                     idFavoritos -> abrirTelaDosFavoritos()
                     idFavoritarPagina -> favoritarOuEditarPaginaAtual()
                     idPermissoesDoSite -> PermissoesDaPaginaNoMotorDoFirefox.mostrarDoSite(
@@ -3477,8 +3488,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         super.onDestroy()
     }
 
-    private fun criarPagina(id: Long, endereco: String) {
-        val vista = SuperficieDaPaginaNoMotorDoFirefox(this)
+    private fun criarPagina(id: Long, endereco: String, privada: Boolean = false) {
+        val vista = SuperficieDaPaginaNoMotorDoFirefox(this, privada = privada)
         vista.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -4085,6 +4096,10 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             if (aba.id == idDaAbaDoVisor) {
                 favicon?.setImageResource(android.R.drawable.ic_menu_gallery)
                 favicon?.imageTintList = ColorStateList.valueOf(paleta.icone)
+            } else if (ehAbaAnonima(aba.id)) {
+                // Sem ícone do site: nem buscar nem guardar nada do que se abre na aba anônima.
+                favicon?.setImageResource(R.drawable.icone_da_aba_anonima)
+                favicon?.imageTintList = ColorStateList.valueOf(paleta.destaque)
             } else {
                 aplicarFaviconDaAba(favicon, aba.endereco, paleta)
             }
@@ -4424,6 +4439,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         criarPagina(aba.id, aba.endereco)
         mostrarAba(aba.id)
     }
+
+    /** Aba anônima: nada dela vai para o histórico, para as abas reabertas nem para miniaturas e ícones em disco. */
+    private fun abrirNovaAbaAnonima(endereco: String? = null) {
+        val aba = gestao.criarAba(titulo = getString(R.string.aba_anonima))
+        criarPagina(aba.id, endereco ?: aba.endereco, privada = true)
+        mostrarAba(aba.id)
+    }
+
+    private fun ehAbaAnonima(id: Long): Boolean = paginas[id]?.webView?.ehPrivada == true
 
     private fun abrirNovaJanela(endereco: String? = null) {
         if (!LimiteDeJanelasDocumentCentricDoNavegadorChromebrothers.podeAbrir(quantidadeDeJanelasDoNavegador())) {
@@ -5563,7 +5587,12 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             titulo.typeface = pesoDoTituloDaAba(aba.id == ativa)
             val iconeDoCartao = cartao.findViewById<ImageView>(R.id.favicon_do_cartao_da_aba)
             iconeDoCartao?.alpha = opacidadeDoIconeDaAba(aba.id == ativa)
-            aplicarFaviconDaAba(iconeDoCartao, aba.endereco, paleta)
+            if (ehAbaAnonima(aba.id)) {
+                iconeDoCartao?.setImageResource(R.drawable.icone_da_aba_anonima)
+                iconeDoCartao?.imageTintList = ColorStateList.valueOf(paleta.destaque)
+            } else {
+                aplicarFaviconDaAba(iconeDoCartao, aba.endereco, paleta)
+            }
             cartao.background = fundoDoCartao(paleta.fundoDaBarra, aba.id == ativa)
             cartao.outlineProvider = ViewOutlineProvider.BACKGROUND
             cartao.clipToOutline = true
@@ -5651,7 +5680,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 Bitmap.createScaledBitmap(origem, larguraAlvo, alturaAlvo, true).also { origem.recycle() }
             }
             pagina.substituirMiniatura(reduzida)
-            if (gestao.listar().any { it.id == pagina.id }) {
+            if (!pagina.webView.ehPrivada && gestao.listar().any { it.id == pagina.id }) {
                 miniaturasDasAbas?.let { disco ->
                     val chave = miniaturaDaAbaNoDisco.getOrPut(pagina.id) { disco.novaChave() }
                     disco.gravar(chave, reduzida)
@@ -5733,6 +5762,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
      * Se a navegação saiu da barra de endereço, conta como digitada (pesa mais nas sugestões).
      */
     private fun registrarNoHistorico(id: Long, endereco: String?, titulo: String?) {
+        if (ehAbaAnonima(id)) return
         val url = endereco?.trim().orEmpty()
         if (url.isEmpty()) return
         if (ultimoEnderecoNoHistoricoPorAba[id] == url) {
@@ -5750,6 +5780,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         endereco: String?,
     ) {
         val url = endereco?.trim().orEmpty()
+        if (vista.ehPrivada) return
         if (!url.startsWith("http://") && !url.startsWith("https://")) return
         if (EnderecoDaPaginaInicialDoNavegadorChromebrothers.eh(url)) return
         if (!::cacheDeFavicons.isInitialized || cacheDeFavicons.tem(url)) return
@@ -5809,7 +5840,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val paleta = paletaAtual()
         if (::faixaDeAbas.isInitialized && faixaDeAbas.childCount == abas.size) {
             abas.forEachIndexed { i, aba ->
-                if (aba.id == idDaAbaDoVisor) return@forEachIndexed
+                if (aba.id == idDaAbaDoVisor || ehAbaAnonima(aba.id)) return@forEachIndexed
                 aplicarFaviconDaAba(
                     faixaDeAbas.getChildAt(i)?.findViewById(R.id.favicon_da_aba_do_navegador),
                     aba.endereco,
@@ -5819,6 +5850,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         if (::gradeDeAbas.isInitialized && gradeDeAbas.childCount == abas.size) {
             abas.forEachIndexed { i, aba ->
+                if (ehAbaAnonima(aba.id)) return@forEachIndexed
                 aplicarFaviconDaAba(
                     gradeDeAbas.getChildAt(i)?.findViewById(R.id.favicon_do_cartao_da_aba),
                     aba.endereco,
