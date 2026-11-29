@@ -764,4 +764,11 @@
     <string name="solte_aqui_para_usar_como_referencia">Solte aqui para usar como referência</string>
     <string name="titulo_da_referencia_da_geracao_no_toque_longo">Referência</string>
     <string name="tirar_referencia_da_geracao_no_toque_longo">Tirar referência</string>
+    <string name="tornar_navegador_padrao_no_menu">Tornar navegador padrão</string>
+    <string name="agora_e_o_navegador_padrao">O ChromeBrothers agora é o navegador padrão</string>
+    <string name="abrir_em_outro_app">Abrir em outro app?</string>
+    <string name="o_site_quer_abrir_outro_app">O site quer abrir um link "%1$s:" em outro app.</string>
+    <string name="abrir">Abrir</string>
+    <string name="nenhum_app_abre_este_link">Nenhum app deste aparelho abre esse link</string>
+    <string name="nao_deu_para_abrir_a_imagem_recebida">Não deu para abrir a imagem recebida</string>
 </resources>

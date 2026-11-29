@@ -104,6 +104,7 @@ class SuperficieDaPaginaNoMotorDoFirefox(
     private var estadoDaSessao: GeckoSession.SessionState? = null
     private var ativa = false
     private var destruida = false
+    private var cargaDeOutroAppEmCurso = false
     var processoPerdido = false
         private set
     private var perdaFoiTravamento = false
@@ -115,6 +116,13 @@ class SuperficieDaPaginaNoMotorDoFirefox(
         addView(visor)
         sessao.progressDelegate = object : ProgressDelegate {
             override fun onPageStart(session: GeckoSession, urlPagina: String) {
+                // O motor avisa início até do link que foi para outro app (tel:, intent:…) e foi
+                // recusado aqui: a página continua a mesma, então nem barra nem estado mudam.
+                if (com.chromebrothers.navegador.regras.EnderecoParaOutroAppOuDeOutroApp.ehDeOutroApp(urlPagina)) {
+                    cargaDeOutroAppEmCurso = true
+                    return
+                }
+                cargaDeOutroAppEmCurso = false
                 dialogos.aoComecarPagina()
                 permissoes.aoComecarPagina()
                 if (!urlPagina.startsWith("data:") && urlPagina != "about:blank") url = urlPagina
@@ -124,6 +132,10 @@ class SuperficieDaPaginaNoMotorDoFirefox(
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (cargaDeOutroAppEmCurso) {
+                    cargaDeOutroAppEmCurso = false
+                    return
+                }
                 reaplicarPrioridade()
                 val atual = url.orEmpty()
                 post { aoTerminarPagina?.invoke(atual, success) }

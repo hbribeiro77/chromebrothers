@@ -412,6 +412,12 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         if (filaDePermissoesDoAndroid.size == 1) abrirPedidoDePermissoesDoAndroid()
     }
 
+    private val pedidoDeNavegadorPadrao = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { resultado ->
+        if (resultado.resultCode == RESULT_OK) avisar(R.string.agora_e_o_navegador_padrao)
+    }
+
     private val retornoDoSeletorDeArquivoDaPagina = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { resultado -> entregarArquivoEscolhidoPelaPagina(resultado) }
@@ -2110,10 +2116,116 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             if (restaurou) abrirLinkEmNovaAba(enderecoInicialDaJanela)
             else navegarNaAba(aba.id, enderecoInicialDaJanela)
         }
+        // Link ou compartilhamento que abriu o app (não de novo quando o Android só recria a tela).
+        if (savedInstanceState == null) receberDeOutroApp(intent)
         aplicarDisposicaoDaBarraDoNavegador()
         // Um respiro para a aba ativa começar primeiro; a pré-carregada vai em outro processo.
         manipuladorDasAbasSalvas.postDelayed({ preCarregarSitePesado() }, 1_500L)
     }
+
+    override fun onNewIntent(novo: Intent) {
+        super.onNewIntent(novo)
+        setIntent(novo)
+        receberDeOutroApp(novo)
+    }
+
+    /** Link (VIEW) vira aba; texto compartilhado vira aba do link nele ou pesquisa; imagem abre na gaveta. */
+    private fun receberDeOutroApp(recebido: Intent?) {
+        val regra = com.chromebrothers.navegador.regras.EnderecoParaOutroAppOuDeOutroApp
+        when (recebido?.action) {
+            Intent.ACTION_VIEW -> regra.enderecoRecebido(recebido.dataString)?.let { abrirLinkEmNovaAba(it) }
+            Intent.ACTION_SEND -> {
+                val imagem = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    recebido.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    recebido.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (imagem != null && recebido.type?.startsWith("image/") == true) {
+                    abrirImagemRecebida(imagem)
+                    return
+                }
+                val texto = recebido.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+                if (texto.isEmpty()) return
+                val destino = regra.linkDoTextoCompartilhado(texto)
+                    ?: InterpretacaoDoTextoDaBarraDeEndereco.resolver(texto, preferencias.motor)
+                abrirLinkEmNovaAba(destino)
+            }
+        }
+    }
+
+    private fun abrirImagemRecebida(uri: Uri) {
+        Thread {
+            val bitmap = runCatching {
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (bitmap == null || !::painelDaBibliotecaDeVideos.isInitialized) {
+                    Toast.makeText(this, R.string.nao_deu_para_abrir_a_imagem_recebida, Toast.LENGTH_LONG).show()
+                } else {
+                    painelDaBibliotecaDeVideos.mostrarImagemVindaDeFora(bitmap)
+                }
+            }
+        }.start()
+    }
+
+    /**
+     * Link que o motor não abre (mailto:, tel:, whatsapp:, intent:…): manda para o app do Android.
+     * Sem toque da pessoa (redirecionamento ou script), pergunta antes, como o Chrome.
+     */
+    private fun abrirEmOutroApp(vista: SuperficieDaPaginaNoMotorDoFirefox, endereco: String, temGesto: Boolean) {
+        val pedido = runCatching {
+            if (endereco.startsWith("intent:", ignoreCase = true)) {
+                Intent.parseUri(endereco, Intent.URI_INTENT_SCHEME).apply {
+                    // O site não escolhe componente, seletor nem permissões de arquivo.
+                    component = null
+                    selector = null
+                    flags = flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PREFIX_URI_PERMISSION).inv()
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, Uri.parse(endereco))
+            }.addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }.getOrNull() ?: return
+        val reserva = com.chromebrothers.navegador.regras.EnderecoParaOutroAppOuDeOutroApp.enderecoRecebido(pedido.getStringExtra("browser_fallback_url"))
+        fun abrir() {
+            if (!temGesto && vista.atividadeParaDialogos() == null) return
+            // intent: de volta para este app (ex.: um site mandando abrir um link aqui): vira aba.
+            if (pedido.`package` == packageName) {
+                com.chromebrothers.navegador.regras.EnderecoParaOutroAppOuDeOutroApp.enderecoRecebido(pedido.dataString)?.let { abrirLinkEmNovaAba(it) }
+                return
+            }
+            try {
+                startActivity(pedido)
+            } catch (_: android.content.ActivityNotFoundException) {
+                if (reserva != null) vista.loadUrl(reserva) else avisar(R.string.nenhum_app_abre_este_link)
+            } catch (_: SecurityException) {
+                avisar(R.string.nenhum_app_abre_este_link)
+            }
+        }
+        if (temGesto) {
+            abrir()
+            return
+        }
+        // Página escondida não abre app sozinha nem pergunta.
+        if (vista.atividadeParaDialogos() == null) return
+        caixaDeAbrirEmOutroApp?.fechar()
+        caixaDeAbrirEmOutroApp = CaixaDoPedidoDaPagina(
+            this,
+            getString(R.string.abrir_em_outro_app),
+            getString(R.string.o_site_quer_abrir_outro_app, endereco.substringBefore(':')),
+            textoConfirmar = getString(R.string.abrir),
+            fecharAoTocarFora = false,
+            aoConfirmar = { abrir() },
+            aoCancelar = { },
+        ).also { it.mostrar() }
+    }
+
+    /** Pergunta "abrir em outro app?" de uma página: some quando a aba dela deixa de estar à vista. */
+    private var caixaDeAbrirEmOutroApp: CaixaDoPedidoDaPagina? = null
 
     override fun onStart() {
         val antes = android.os.SystemClock.uptimeMillis()
@@ -2776,6 +2888,13 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 R.string.abrir_biblioteca_de_videos,
             )
             menu.add(0, idTecladoNesteSite, 0, R.string.teclado_neste_site_do_navegador)
+            val idNavegadorPadrao = View.generateViewId()
+            val papeis = getSystemService(android.app.role.RoleManager::class.java)
+            if (papeis?.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER) == true &&
+                !papeis.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER)
+            ) {
+                menu.add(0, idNavegadorPadrao, 0, R.string.tornar_navegador_padrao_no_menu)
+            }
             val idPermissoesDoSite = View.generateViewId()
             if (paginaAtualPermiteFixarAtalho()) {
                 menu.add(0, idPermissoesDoSite, 0, R.string.permissoes_deste_site_no_menu)
@@ -2855,6 +2974,12 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     idAvancar -> avancarNaPagina()
+                    idNavegadorPadrao -> runCatching {
+                        pedidoDeNavegadorPadrao.launch(
+                            getSystemService(android.app.role.RoleManager::class.java)
+                                .createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER),
+                        )
+                    }
                     idPermissoesDoSite -> PermissoesDaPaginaNoMotorDoFirefox.mostrarDoSite(
                         this@AtividadePrincipalDoNavegadorChromebrothers,
                         paginas[gestao.idDaAbaAtiva]?.webView?.url.orEmpty(),
@@ -3445,7 +3570,10 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         )
         vista.definirProtecaoContraRastreamento(preferencias.bloquearAnuncios)
         vista.deveCancelarNavegacao = { destino, temGesto, ehRedirecionamento, pedidaPeloAplicativo ->
-            if (EnderecoDeInstalacaoDeExtensaoDaLojaDoFirefox.deveBaixar(destino, temGesto, ehRedirecionamento)) {
+            if (com.chromebrothers.navegador.regras.EnderecoParaOutroAppOuDeOutroApp.ehDeOutroApp(destino)) {
+                vista.post { abrirEmOutroApp(vista, destino, temGesto) }
+                true
+            } else if (EnderecoDeInstalacaoDeExtensaoDaLojaDoFirefox.deveBaixar(destino, temGesto, ehRedirecionamento)) {
                 vista.post { instalarExtensaoPelaLoja(destino) }
                 true
             } else if (EnderecoDeInstalacaoDeExtensaoDaLojaDoFirefox.eh(destino)) {
@@ -3825,6 +3953,10 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 )
         }
         if (!gestao.ativar(id)) return
+        if (idAnterior != id) {
+            caixaDeAbrirEmOutroApp?.fechar()
+            caixaDeAbrirEmOutroApp = null
+        }
         sincronizarVisoresComAAbaAtiva(id)
         paginas.values.forEach { pagina ->
             val visivel = pagina.id == id
