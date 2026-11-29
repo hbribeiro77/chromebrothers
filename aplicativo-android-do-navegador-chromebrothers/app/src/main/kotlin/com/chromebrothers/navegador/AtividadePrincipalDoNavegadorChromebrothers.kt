@@ -2095,6 +2095,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             fecharJanelaDeLogin()
         }
         HistoricoDoNavegadorChromebrothers.iniciar(this)
+        FavoritosDoNavegadorChromebrothers.iniciar(this)
         gravacaoDasAbas = GravacaoDasAbasAbertasDoNavegador(this, slotDaClasseAtual())
         registroDosRetornos = RegistroDosRetornosDoNavegador(this, slotDaClasseAtual())
         miniaturasDasAbas = MiniaturasDasAbasNoDisco(this, slotDaClasseAtual())
@@ -2839,6 +2840,19 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             menu.add(0, idNovaJanela, 0, R.string.nova_janela_do_navegador)
             val idHistorico = View.generateViewId()
             menu.add(0, idHistorico, 0, R.string.historico_no_menu)
+            val idFavoritos = View.generateViewId()
+            menu.add(0, idFavoritos, 0, R.string.favoritos_no_menu)
+            val idFavoritarPagina = View.generateViewId()
+            if (paginaAtualPermiteFixarAtalho()) {
+                val salvo = FavoritosDoNavegadorChromebrothers.atual()
+                    .doEndereco(paginas[gestao.idDaAbaAtiva]?.webView?.url.orEmpty()) != null
+                menu.add(
+                    0,
+                    idFavoritarPagina,
+                    0,
+                    if (salvo) R.string.editar_favorito_no_menu else R.string.adicionar_aos_favoritos_no_menu,
+                )
+            }
             if (
                 DisposicaoDaBarraDoNavegadorPorLarguraDaTela.vaiParaOMenuOverflow(
                     ControleDaBarraDoNavegador.FIXAR_ATALHO,
@@ -2929,6 +2943,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 when (item.itemId) {
                     idAvancar -> avancarNaPagina()
                     idHistorico -> abrirTelaDoHistorico()
+                    idFavoritos -> abrirTelaDosFavoritos()
+                    idFavoritarPagina -> favoritarOuEditarPaginaAtual()
                     idPermissoesDoSite -> PermissoesDaPaginaNoMotorDoFirefox.mostrarDoSite(
                         this@AtividadePrincipalDoNavegadorChromebrothers,
                         paginas[gestao.idDaAbaAtiva]?.webView?.url.orEmpty(),
@@ -4632,6 +4648,33 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             else -> R.string.apresentacao_tablet_do_navegador
         },
     )
+
+    private fun abrirTelaDosFavoritos() {
+        esconderTeclado()
+        TelaDosFavoritosDoNavegador(
+            activity = this,
+            paleta = paletaAtual(),
+            icone = { endereco -> if (::cacheDeFavicons.isInitialized) cacheDeFavicons.ler(endereco) else null },
+            aoAbrir = { endereco, emNovaAba ->
+                if (emNovaAba) abrirLinkEmNovaAba(endereco) else navegarNaAba(gestao.idDaAbaAtiva, endereco)
+            },
+        ).mostrar()
+    }
+
+    /** Página ainda não salva vai para a raiz dos favoritos; já salva abre a edição (nome, pasta, remover). */
+    private fun favoritarOuEditarPaginaAtual() {
+        val vista = paginas[gestao.idDaAbaAtiva]?.webView ?: return
+        val endereco = vista.url.orEmpty()
+        if (endereco.isBlank()) return
+        val favoritos = FavoritosDoNavegadorChromebrothers
+        favoritos.atual().doEndereco(endereco)?.let {
+            EdicaoDeFavoritoDoNavegador.editar(this, it.id)
+            return
+        }
+        val titulo = vista.title?.takeIf { it.isNotBlank() } ?: gestao.ativa()?.titulo.orEmpty()
+        favoritos.alterar { it.adicionarPagina(favoritos.novoId(), titulo, endereco, null, System.currentTimeMillis()) }
+        Toast.makeText(this, R.string.salvo_nos_favoritos, Toast.LENGTH_SHORT).show()
+    }
 
     private fun abrirTelaDoHistorico() {
         esconderTeclado()

@@ -773,4 +773,8 @@
     <string name="nao_deu_para_abrir_a_imagem_recebida">Não deu para abrir a imagem recebida</string>
     <string name="historico_no_menu">Histórico</string>
     <string name="configuracoes_no_menu">Configurações</string>
+    <string name="favoritos_no_menu">Favoritos</string>
+    <string name="adicionar_aos_favoritos_no_menu">Adicionar aos favoritos</string>
+    <string name="editar_favorito_no_menu">Editar favorito</string>
+    <string name="salvo_nos_favoritos">Salvo nos favoritos. No menu, "Editar favorito" muda o nome e a pasta.</string>
 </resources>
