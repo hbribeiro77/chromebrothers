@@ -24,6 +24,8 @@ data class AbaSalvaDoNavegador(
     val titulo: String,
     val endereco: String,
     val estadoDaSessao: EstadoDaAbaParaGravar?,
+    /** Arquivo da miniatura da gestão de abas (em MiniaturasDasAbasNoDisco), se houver. */
+    val miniatura: String? = null,
 )
 
 data class JanelaSalvaDoNavegador(
@@ -53,6 +55,7 @@ class GravacaoDasAbasAbertasDoNavegador(context: Context, slot: Int) {
                 endereco = endereco,
                 estadoDaSessao = item.optString("estado").takeIf { it.isNotBlank() }
                     ?.let { texto -> EstadoDaAbaParaGravar { texto } },
+                miniatura = item.optString("miniatura").takeIf { it.isNotBlank() },
             )
         }
         JanelaSalvaDoNavegador(abas, json.optInt("ativa", 0))
@@ -81,6 +84,7 @@ class GravacaoDasAbasAbertasDoNavegador(context: Context, slot: Int) {
             if (indice > 0) append(',')
             append("{\"titulo\":").append(JSONObject.quote(aba.titulo))
             append(",\"endereco\":").append(JSONObject.quote(aba.endereco))
+            aba.miniatura?.let { append(",\"miniatura\":").append(JSONObject.quote(it)) }
             aba.estadoDaSessao?.json?.let { append(",\"estado\":").append(it) }
             append('}')
         }

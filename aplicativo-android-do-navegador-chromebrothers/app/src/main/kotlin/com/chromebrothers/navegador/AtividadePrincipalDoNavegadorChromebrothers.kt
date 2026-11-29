@@ -191,6 +191,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     private val baixarPrioridadeDaAbaPreCarregada = Runnable { encerrarPreCarregamento() }
     private val manipuladorDasAbasSalvas = android.os.Handler(android.os.Looper.getMainLooper())
     private var registroDosRetornos: RegistroDosRetornosDoNavegador? = null
+    private var miniaturasDasAbas: MiniaturasDasAbasNoDisco? = null
+    /** Arquivo da miniatura de cada aba; atravessa o fechar e reabrir do app junto com a aba salva. */
+    private val miniaturaDaAbaNoDisco = mutableMapOf<Long, String>()
     private val gravarAbasDepois = Runnable { gravarAbasAgora() }
     private val ultimoEnderecoNoHistoricoPorAba = mutableMapOf<Long, String>()
     private val abasNavegandoPelaBarra = mutableSetOf<Long>()
@@ -2088,6 +2091,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         HistoricoDoNavegadorChromebrothers.iniciar(this)
         gravacaoDasAbas = GravacaoDasAbasAbertasDoNavegador(this, slotDaClasseAtual())
         registroDosRetornos = RegistroDosRetornosDoNavegador(this, slotDaClasseAtual())
+        miniaturasDasAbas = MiniaturasDasAbasNoDisco(this, slotDaClasseAtual())
         val salvas = if (preferencias.restaurarAbasAoAbrir) gravacaoDasAbas.ler() else null
         val restaurou = salvas != null && salvas.abas.isNotEmpty()
         val aba = if (restaurou) {
@@ -2220,6 +2224,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     override fun onStop() {
         // Sem isto a aba visível segue ativa minimizada (JS/vídeo a todo vapor) e o Android
         // mata o processo dela por "excessive cpu", deixando a página preta na volta.
+        // A aba visível só ganha miniatura ao trocar de aba: guarda a de agora para a gestão de abas.
+        if (::areaDasPaginas.isInitialized) paginas[gestao.idDaAbaAtiva]?.let { capturarMiniatura(it) }
         if (::areaDasPaginas.isInitialized) paginas[gestao.idDaAbaAtiva]?.webView?.onPause()
         gravarAbasAgora()
         registroDosRetornos?.aoSair()
@@ -2238,6 +2244,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         // restaurar() descarta abas sem endereço; as salvas já vêm filtradas, então a ordem bate.
         abas.forEachIndexed { indice, aba ->
             val salva = janela.abas.getOrNull(indice) ?: return@forEachIndexed
+            salva.miniatura?.let { miniaturaDaAbaNoDisco[aba.id] = it }
             if (aba.id == gestao.idDaAbaAtiva) {
                 criarPaginaRestaurada(aba.id, salva)
             } else {
@@ -2565,9 +2572,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 titulo = aba.titulo,
                 endereco = vista?.url?.takeIf { it.isNotBlank() } ?: aba.endereco,
                 estadoDaSessao = vista?.estadoDaSessaoParaGravar() ?: pendente?.estadoDaSessao,
+                miniatura = miniaturaDaAbaNoDisco[aba.id],
             )
         }
         gravacaoDasAbas.gravar(JanelaSalvaDoNavegador(abas, ativa))
+        miniaturasDasAbas?.limpar(abas.mapNotNull { it.miniatura }.toSet())
     }
 
     private fun alternarRestaurarAbasAoAbrir() {
@@ -4451,6 +4460,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         if (idDaAbaDaJanelaDeLogin == id) fecharJanelaDeLogin()
         abasCarregando.remove(id)
         abasAindaNaoCarregadas.remove(id)
+        miniaturaDaAbaNoDisco.remove(id)
         if (id == idDaAbaPreCarregada) encerrarPreCarregamento()
         ultimoEnderecoNoHistoricoPorAba.remove(id)
         abasNavegandoPelaBarra.remove(id)
@@ -5187,6 +5197,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             .withEndAction {
                 if (isDestroyed) return@withEndAction
                 painelGerenciador.visibility = View.GONE
+                miniaturasDasAbas?.soltarLidas()
                 painelGerenciador.alpha = 1f
                 painelGerenciador.translationY = 0f
                 aoTerminar?.invoke()
@@ -5290,7 +5301,19 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             cartao.clipToOutline = true
             val miniatura = paginas[aba.id]?.miniaturaDaPagina
             cartao.findViewById<ImageView>(R.id.miniatura_do_cartao_da_aba).apply {
-                if (miniatura != null && !miniatura.isRecycled) setImageBitmap(miniatura) else setImageDrawable(null)
+                if (miniatura != null && !miniatura.isRecycled) {
+                    setImageBitmap(miniatura)
+                } else {
+                    setImageDrawable(null)
+                    // Aba ainda não carregada (ou app reaberto): a última captura guardada em disco.
+                    val chave = miniaturaDaAbaNoDisco[aba.id]
+                    if (chave != null) {
+                        tag = chave
+                        miniaturasDasAbas?.ler(chave) { lida ->
+                            if (lida != null && tag == chave && drawable == null) setImageBitmap(lida)
+                        }
+                    }
+                }
                 setBackgroundColor(if (paleta.escura) android.graphics.Color.parseColor("#111111") else android.graphics.Color.parseColor("#DADCE0"))
             }
             cartao.findViewById<ImageButton>(R.id.botao_fechar_cartao_da_aba).apply {
@@ -5360,6 +5383,13 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 Bitmap.createScaledBitmap(origem, larguraAlvo, alturaAlvo, true).also { origem.recycle() }
             }
             pagina.substituirMiniatura(reduzida)
+            if (gestao.listar().any { it.id == pagina.id }) {
+                miniaturasDasAbas?.let { disco ->
+                    val chave = miniaturaDaAbaNoDisco.getOrPut(pagina.id) { disco.novaChave() }
+                    disco.gravar(chave, reduzida)
+                    agendarGravacaoDasAbas()
+                }
+            }
             if (gradeDeAbas.childCount > 0) desenharGerenciadorDeAbas()
             aoTerminar?.invoke()
         }
