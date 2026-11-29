@@ -2837,6 +2837,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             incluir(ControleDaBarraDoNavegador.INICIO, idInicio, R.string.pagina_inicial)
             incluir(ControleDaBarraDoNavegador.NOVA_ABA_NA_FAIXA, idNovaAba, R.string.nova_aba)
             menu.add(0, idNovaJanela, 0, R.string.nova_janela_do_navegador)
+            val idHistorico = View.generateViewId()
+            menu.add(0, idHistorico, 0, R.string.historico_no_menu)
             if (
                 DisposicaoDaBarraDoNavegadorPorLarguraDaTela.vaiParaOMenuOverflow(
                     ControleDaBarraDoNavegador.FIXAR_ATALHO,
@@ -2974,6 +2976,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     idAvancar -> avancarNaPagina()
+                    idHistorico -> abrirTelaDoHistorico()
                     idNavegadorPadrao -> runCatching {
                         pedidoDeNavegadorPadrao.launch(
                             getSystemService(android.app.role.RoleManager::class.java)
@@ -4566,6 +4569,18 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 AtividadePrincipalTerciariaDoNavegadorChromebrothers::class.java
             else -> AtividadePrincipalDoNavegadorChromebrothers::class.java
         }
+
+    private fun abrirTelaDoHistorico() {
+        esconderTeclado()
+        TelaDoHistoricoDoNavegador(
+            activity = this,
+            paleta = paletaAtual(),
+            icone = { endereco -> if (::cacheDeFavicons.isInitialized) cacheDeFavicons.ler(endereco) else null },
+            aoAbrir = { endereco, emNovaAba ->
+                if (emNovaAba) abrirLinkEmNovaAba(endereco) else navegarNaAba(gestao.idDaAbaAtiva, endereco)
+            },
+        ).mostrar()
+    }
 
     private fun abrirLinkEmNovaAba(endereco: String) {
         val aba = gestao.criarAba(endereco = endereco, titulo = getString(R.string.nova_aba))

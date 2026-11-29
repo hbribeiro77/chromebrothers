@@ -112,6 +112,16 @@ object HistoricoDoNavegadorChromebrothers {
         }
     }
 
+    /** "Apagar…" da tela do histórico: tira as páginas com última visita a partir de [desdeMs] (0 = tudo). */
+    fun esquecerDesde(desdeMs: Long) {
+        aplicar { mapa ->
+            mapa.values.removeAll { it.ultimaVisitaMs >= desdeMs }
+            gravador.execute {
+                runCatching { banco?.writableDatabase?.delete(TABELA, "$C_ULTIMA >= ?", arrayOf(desdeMs.toString())) }
+            }
+        }
+    }
+
     private fun aplicar(mudanca: (MutableMap<String, EntradaDoHistoricoDoNavegador>) -> Unit) {
         val rodar = Runnable {
             if (carregado) {
