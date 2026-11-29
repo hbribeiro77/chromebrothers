@@ -1822,6 +1822,111 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
         return floatArrayOf(loc[0] + clientX * escala, loc[1] + clientY * escala)
     }
 
+    // ---- Arraste nascido neste gerador: só o formulário (ou a faixa fixa) aceita como referência ----
+
+    private var arrasteDesteGerador = false
+    private var geracaoDoArrasteDesteGerador = 0
+    private var baseDaZonaDeReferencia: Float? = null
+    private var yInicioNaZonaDeReferencia: Float? = null
+    private var zonaDeReferenciaIndisponivel = false
+    private var destaqueDaZonaDeReferencia = false
+    private var faixaDeReferencia: TextView? = null
+
+    /** @param yInicioNaTela null quando a foto veio do visor por cima do painel (não conta de onde saiu). */
+    fun comecarArrasteDesteGerador(yInicioNaTela: Float?) {
+        arrasteDesteGerador = true
+        val geracao = ++geracaoDoArrasteDesteGerador
+        val origem = IntArray(2)
+        webDaPagina.getLocationOnScreen(origem)
+        yInicioNaZonaDeReferencia = yInicioNaTela?.minus(origem[1])
+        // A página ainda pode terminar de rolar quando o toque longo vira arraste: mede de novo.
+        longArrayOf(0L, 250L, 700L).forEach { atraso ->
+            webDaPagina.postDelayed({ medirZonaDeReferencia(geracao) }, atraso)
+        }
+    }
+
+    private fun medirZonaDeReferencia(geracao: Int) {
+        if (!arrasteDesteGerador || geracao != geracaoDoArrasteDesteGerador || encerrada) return
+        val zona = com.chromebrothers.navegador.regras.ZonaDeReferenciaNoArrasteDeDentroDoGerador
+        webDaPagina.evaluateJavascript(zona.SCRIPT_DA_MEDIDA) { bruto ->
+            if (!arrasteDesteGerador || geracao != geracaoDoArrasteDesteGerador || encerrada) return@evaluateJavascript
+            val medida = zona.lerMedida(bruto)
+            if (medida == null) {
+                // Página sem o botão Gerar: fica como antes (painel inteiro aceita).
+                zonaDeReferenciaIndisponivel = true
+                return@evaluateJavascript
+            }
+            val densidade = activity.resources.displayMetrics.density
+            val formulario = medida * webDaPagina.scale.coerceAtLeast(0.01f)
+            val minimo = 96f * densidade
+            val alturaDaFaixa = 72f * densidade
+            // Com a faixa já à mostra, ela segue valendo mesmo que o formulário volte a aparecer.
+            baseDaZonaDeReferencia = zona.baseDaZona(formulario, alturaDaFaixa, minimo)
+                .let { if (faixaDeReferencia != null) maxOf(it, alturaDaFaixa) else it }
+            if (faixaDeReferencia == null && zona.precisaDaFaixa(formulario, minimo)) mostrarFaixaDeReferencia(alturaDaFaixa.toInt())
+        }
+    }
+
+    fun terminarArrasteDesteGerador() {
+        if (!arrasteDesteGerador) return
+        destacarZonaDeReferencia(false)
+        arrasteDesteGerador = false
+        geracaoDoArrasteDesteGerador++
+        baseDaZonaDeReferencia = null
+        yInicioNaZonaDeReferencia = null
+        zonaDeReferenciaIndisponivel = false
+        faixaDeReferencia?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        faixaDeReferencia = null
+    }
+
+    fun pontoAceitaReferenciaNoArrasteDesteGerador(yNaTela: Float): Boolean {
+        if (!arrasteDesteGerador || zonaDeReferenciaIndisponivel) return true
+        val origem = IntArray(2)
+        webDaPagina.getLocationOnScreen(origem)
+        return com.chromebrothers.navegador.regras.ZonaDeReferenciaNoArrasteDeDentroDoGerador.aceita(
+            y = yNaTela - origem[1],
+            baseDaZona = baseDaZonaDeReferencia,
+            yInicio = yInicioNaZonaDeReferencia,
+        )
+    }
+
+    fun destacarZonaDeReferencia(ligado: Boolean) {
+        if (encerrada || destaqueDaZonaDeReferencia == ligado) return
+        destaqueDaZonaDeReferencia = ligado
+        faixaDeReferencia?.let { pintarFaixaDeReferencia(it) }
+        webDaPagina.evaluateJavascript(
+            com.chromebrothers.navegador.regras.ZonaDeReferenciaNoArrasteDeDentroDoGerador.scriptDoDestaque(ligado),
+            null,
+        )
+    }
+
+    private fun mostrarFaixaDeReferencia(altura: Int) {
+        val host = conteudoPagina as? FrameLayout ?: return
+        val faixa = TextView(activity).apply {
+            text = activity.getString(R.string.solte_aqui_para_usar_como_referencia)
+            textSize = 15f
+            gravity = android.view.Gravity.CENTER
+            elevation = 8f * resources.displayMetrics.density
+        }
+        pintarFaixaDeReferencia(faixa)
+        faixaDeReferencia = faixa
+        host.addView(
+            faixa,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, altura, android.view.Gravity.TOP),
+        )
+    }
+
+    private fun pintarFaixaDeReferencia(faixa: TextView) {
+        val densidade = activity.resources.displayMetrics.density
+        val cor = Color.parseColor(if (destaqueDaZonaDeReferencia) "#34C759" else "#F5C518")
+        faixa.setTextColor(cor)
+        faixa.background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.parseColor("#F21B1D24"))
+            cornerRadius = 10f * densidade
+            setStroke((2f * densidade).toInt(), cor, 6f * densidade, 4f * densidade)
+        }
+    }
+
     /** Esta janela mostra o Visualizador de mídia (destino de "salvar" no arraste vindo do site). */
     fun ehVisualizadorDeMidia(): Boolean = !encerrada && ehVisualizadorDeMidiaAtual()
 

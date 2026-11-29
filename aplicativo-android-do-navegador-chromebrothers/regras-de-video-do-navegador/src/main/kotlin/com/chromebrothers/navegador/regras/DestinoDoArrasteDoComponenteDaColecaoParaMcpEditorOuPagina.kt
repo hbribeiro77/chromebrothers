@@ -28,7 +28,10 @@ object DestinoDoArrasteDoComponenteDaColecaoParaMcpEditorOuPagina {
         soltouSobreVisualizador: Boolean = false,
         /** A mídia arrastada é gerada e ainda está dentro do app (pode ir para a pasta pública). */
         midiaGeradaPodeMover: Boolean = false,
+        /** Saiu deste gerador e foi solta nele fora do formulário: desistiu. */
+        sobreAGradeDeOrigem: Boolean = false,
     ): DestinoDoSoltarDoArrasteDoComponenteDaColecao {
+        if (sobreAGradeDeOrigem) return DestinoDoSoltarDoArrasteDoComponenteDaColecao.CANCELAR
         if (tipoGeradorMcp.isNotBlank()) {
             return DestinoDoSoltarDoArrasteDoComponenteDaColecao.REFERENCIA_MCP
         }

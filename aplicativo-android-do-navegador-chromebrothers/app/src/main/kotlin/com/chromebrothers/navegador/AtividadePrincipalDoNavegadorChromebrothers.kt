@@ -8665,7 +8665,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         atualizarZonaDeCancelarDoFantasma(
             xNaTela,
             yNaTela,
-            if (::painelDaColecao.isInitialized) painelDaColecao.tipoGeradorMcpSobPonto(xNaTela, yNaTela) else "",
+            tipoGeradorMcpQueAceitaReferencia(xNaTela, yNaTela),
             vibrar = false,
         )
         sondarEditavelProximoNaPaginaParaArrasteDoComponente(xNaTela, yNaTela)
@@ -8744,6 +8744,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         arrasteNasceuNoVisualizador = !arrasteNasceuNoVisor &&
             ::painelDaColecao.isInitialized &&
             painelDaColecao.pontoSobreVisualizadorDeMidia(xNaTela, yNaTela)
+        if (::painelDaColecao.isInitialized && painelDaColecao.tipoGeradorMcpSobPonto(xNaTela, yNaTela).isNotEmpty()) {
+            geradorDeOrigemDoArraste = painelDaColecao.painelSobPonto(xNaTela, yNaTela)?.also {
+                it.comecarArrasteDesteGerador(yNaTela.takeUnless { arrasteNasceuNoVisor })
+            }
+        }
         // Mesmo fantasma do toque longo em imagem de site: nasce já sob o dedo; a foto chega depois.
         criarFantasmaVisualDoArrasteDeImagem(
             bitmap = miniaturaJaCarregada?.copy(Bitmap.Config.ARGB_8888, false),
@@ -9070,12 +9075,30 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             com.chromebrothers.navegador.regras.EstadoDoPairarAbaNoArrasteDoFantasmaDoNavegador()
     }
 
+    /** Gerador MCP de onde a miniatura saiu: nele só o formulário aceita; a grade cancela. */
+    private var geradorDeOrigemDoArraste: PainelDaColecaoFlutuanteDoChatDoNavegador? = null
+
+    private fun sobreAGradeDoGeradorDeOrigem(xNaTela: Float, yNaTela: Float): Boolean {
+        val origem = geradorDeOrigemDoArraste ?: return false
+        return painelDaColecao.painelSobPonto(xNaTela, yNaTela) === origem &&
+            !origem.pontoAceitaReferenciaNoArrasteDesteGerador(yNaTela)
+    }
+
+    private fun tipoGeradorMcpQueAceitaReferencia(xNaTela: Float, yNaTela: Float): String =
+        if (!::painelDaColecao.isInitialized || sobreAGradeDoGeradorDeOrigem(xNaTela, yNaTela)) {
+            ""
+        } else {
+            painelDaColecao.tipoGeradorMcpSobPonto(xNaTela, yNaTela)
+        }
+
     private fun atualizarCorDoMaisDoFantasmaDoArraste(xNaTela: Float, yNaTela: Float) {
         val mais = maisDoFantasmaDoArrasteDeImagemDoComponente ?: return
-        val tipoMcp = if (::painelDaColecao.isInitialized) {
-            painelDaColecao.tipoGeradorMcpSobPonto(xNaTela, yNaTela)
-        } else {
-            ""
+        val tipoMcp = tipoGeradorMcpQueAceitaReferencia(xNaTela, yNaTela)
+        val sobreAGradeDeOrigem = sobreAGradeDoGeradorDeOrigem(xNaTela, yNaTela)
+        geradorDeOrigemDoArraste?.let { origem ->
+            origem.destacarZonaDeReferencia(
+                tipoMcp.isNotEmpty() && painelDaColecao.painelSobPonto(xNaTela, yNaTela) === origem,
+            )
         }
         val sobreEditor = if (::painelDaBibliotecaDeVideos.isInitialized) {
             val sobreCamada = painelDaBibliotecaDeVideos.idDaCamadaSobPontoNaTela(xNaTela, yNaTela) != null
@@ -9104,7 +9127,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     salvarNoVisualizador = imagemDoSiteSobreOVisualizador(xNaTela, yNaTela) ||
                         midiaGeradaSobreOVisualizador(xNaTela, yNaTela),
                 ) || soltouSobreOChat(xNaTela, yNaTela)
-        mais.setTextColor(if (podeSoltar) corMaisArrastePodeSoltar else corMaisArrasteNeutro)
+        mais.setTextColor(if (podeSoltar && !sobreAGradeDeOrigem) corMaisArrastePodeSoltar else corMaisArrasteNeutro)
         atualizarZonaDeCancelarDoFantasma(xNaTela, yNaTela, tipoMcp)
     }
 
@@ -9175,7 +9198,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 tipoGeradorMcp = tipoMcp,
                 sobreJanelaDaColecao = ::painelDaColecao.isInitialized &&
                     painelDaColecao.pontoSobreAlgumaJanelaDaColecao(xNaTela, yNaTela),
-            )
+            ) || sobreAGradeDoGeradorDeOrigem(xNaTela, yNaTela)
         if (naZona == fantasmaNaZonaDeCancelar) return
         fantasmaNaZonaDeCancelar = naZona
         capa.animate().cancel()
@@ -9235,6 +9258,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             (capa.parent as? ViewGroup)?.removeView(capa)
         }
         fantasmaDoArrasteDeImagemDoComponente = null
+        geradorDeOrigemDoArraste?.terminarArrasteDesteGerador()
+        geradorDeOrigemDoArraste = null
         fantasmaNaZonaDeCancelar = false
         maisDoFantasmaDoArrasteDeImagemDoComponente = null
         bitmapDoFantasmaDoArrasteDeImagemDoComponente?.let { bmp ->
@@ -9335,11 +9360,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 }
                 // Só o verde do momento (como a biblioteca). teveEditavel grudava e colava com + amarelo.
                 val verdeIndicavaColar = editavelProximoNaPaginaNoArrasteDoComponente
-                tipoMcp = if (::painelDaColecao.isInitialized) {
-                    painelDaColecao.tipoGeradorMcpSobPonto(xNaTela, yNaTela)
-                } else {
-                    ""
-                }
+                tipoMcp = tipoGeradorMcpQueAceitaReferencia(xNaTela, yNaTela)
                 painelMcp = if (tipoMcp.isNotEmpty() && ::painelDaColecao.isInitialized) {
                     painelDaColecao.painelSobPonto(xNaTela, yNaTela)
                 } else {
@@ -9369,6 +9390,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                         soltouSobreVisualizador = ::painelDaColecao.isInitialized &&
                             painelDaColecao.pontoSobreVisualizadorDeMidia(xNaTela, yNaTela),
                         midiaGeradaPodeMover = midiaGeradaDoArrastePodeMover(uriCheia),
+                        sobreAGradeDeOrigem = sobreAGradeDoGeradorDeOrigem(xNaTela, yNaTela),
                     )
                 // Ainda é a miniatura (soltou rápido ou imagem > 20 MB): sem bytes, o colar lê a imagem cheia pela uri.
                 val bytesParaColar = if (bytesProntosSaoMiniatura) null else bytesProntosParaColarNoSoltar
