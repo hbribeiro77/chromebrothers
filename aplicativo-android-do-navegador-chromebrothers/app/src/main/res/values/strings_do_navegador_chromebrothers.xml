@@ -772,4 +772,5 @@
     <string name="nenhum_app_abre_este_link">Nenhum app deste aparelho abre esse link</string>
     <string name="nao_deu_para_abrir_a_imagem_recebida">Não deu para abrir a imagem recebida</string>
     <string name="historico_no_menu">Histórico</string>
+    <string name="configuracoes_no_menu">Configurações</string>
 </resources>

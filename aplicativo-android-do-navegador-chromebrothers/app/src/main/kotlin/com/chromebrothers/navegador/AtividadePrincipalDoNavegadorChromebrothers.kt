@@ -2890,61 +2890,13 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 R.string.abrir_biblioteca_de_videos,
             )
             menu.add(0, idTecladoNesteSite, 0, R.string.teclado_neste_site_do_navegador)
-            val idNavegadorPadrao = View.generateViewId()
-            val papeis = getSystemService(android.app.role.RoleManager::class.java)
-            if (papeis?.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER) == true &&
-                !papeis.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER)
-            ) {
-                menu.add(0, idNavegadorPadrao, 0, R.string.tornar_navegador_padrao_no_menu)
-            }
             val idPermissoesDoSite = View.generateViewId()
             if (paginaAtualPermiteFixarAtalho()) {
                 menu.add(0, idPermissoesDoSite, 0, R.string.permissoes_deste_site_no_menu)
             }
-            val idPreCarregarPaineis = View.generateViewId()
-            menu.add(0, idPreCarregarPaineis, 0, R.string.pre_carregar_paineis_da_colecao_no_menu).apply {
-                isCheckable = true
-                isChecked = preferencias.preCarregarPaineisDaColecao
-            }
-            val idGestoDeBordaDoChat = View.generateViewId()
-            menu.add(0, idGestoDeBordaDoChat, 0, R.string.abrir_e_fechar_chat_por_gesto_de_borda_no_menu).apply {
-                isCheckable = true
-                isChecked = preferencias.abrirEFecharChatPorGestoDeBorda
-            }
-            val idModoImersivo = View.generateViewId()
-            menu.add(0, idModoImersivo, 0, R.string.modo_imersivo_no_menu).apply {
-                isCheckable = true
-                isChecked = preferencias.modoImersivo
-            }
-            val idRestaurarAbas = View.generateViewId()
-            menu.add(0, idRestaurarAbas, 0, R.string.restaurar_abas_ao_abrir_no_menu).apply {
-                isCheckable = true
-                isChecked = preferencias.restaurarAbasAoAbrir
-            }
-            val idManterHiggsfieldPronto = View.generateViewId()
-            menu.add(0, idManterHiggsfieldPronto, 0, R.string.manter_higgsfield_pronto_no_menu).apply {
-                isCheckable = true
-                isChecked = preferencias.manterHiggsfieldPronto
-            }
-            val idAcessibilidade = View.generateViewId()
-            menu.add(0, idAcessibilidade, 0, R.string.acessibilidade_das_paginas_no_menu).apply {
-                isCheckable = true
-                isChecked = preferencias.acessibilidadeDasPaginas
-            }
-            val idAtualizarModelos = View.generateViewId()
-            menu.add(0, idAtualizarModelos, 0, R.string.atualizar_listas_de_modelos_no_menu)
-            val idSugestoesOnline = View.generateViewId()
-            menu.add(0, idSugestoesOnline, 0, R.string.sugestoes_de_pesquisa_online_no_menu).apply {
-                isCheckable = true
-                isChecked = preferencias.sugestoesDePesquisaOnline
-            }
-            val idAparencia = View.generateViewId()
-            val idMotorBusca = View.generateViewId()
-            val idApresentacaoSites = View.generateViewId()
-            menu.add(0, idAparencia, 0, R.string.aparencia_do_navegador_no_menu)
-            menu.add(0, idMotorBusca, 0, R.string.motor_de_busca_do_navegador_no_menu)
-            menu.add(0, idApresentacaoSites, 0, R.string.apresentacao_dos_sites_do_navegador_no_menu)
+            val idConfiguracoes = View.generateViewId()
             incluir(ControleDaBarraDoNavegador.CHAT, idChat, R.string.abrir_chat_da_openrouter)
+            menu.add(0, idConfiguracoes, 0, R.string.configuracoes_no_menu)
             val componentePorIdDoItem = mutableMapOf<Int, String>()
             if (::bibliotecaDeComponentesDaColecao.isInitialized) {
                 val componentes = ItensDoMenuOverflowDosComponentesGravadosDaColecao.montar(
@@ -2977,12 +2929,6 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 when (item.itemId) {
                     idAvancar -> avancarNaPagina()
                     idHistorico -> abrirTelaDoHistorico()
-                    idNavegadorPadrao -> runCatching {
-                        pedidoDeNavegadorPadrao.launch(
-                            getSystemService(android.app.role.RoleManager::class.java)
-                                .createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER),
-                        )
-                    }
                     idPermissoesDoSite -> PermissoesDaPaginaNoMotorDoFirefox.mostrarDoSite(
                         this@AtividadePrincipalDoNavegadorChromebrothers,
                         paginas[gestao.idDaAbaAtiva]?.webView?.url.orEmpty(),
@@ -3003,34 +2949,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     idExtensoes -> painelDeExtensoes.mostrarLista()
                     idBiblioteca -> painelDaBibliotecaDeVideos.mostrar()
                     idTecladoNesteSite -> mostrarEscolhaDoTecladoNesteSite()
-                    idPreCarregarPaineis -> {
-                        preferencias.preCarregarPaineisDaColecao = !preferencias.preCarregarPaineisDaColecao
-                        agendarWarmStartDosPaineisDaColecao(imediato = true)
-                    }
-                    idGestoDeBordaDoChat -> {
-                        preferencias.abrirEFecharChatPorGestoDeBorda = !preferencias.abrirEFecharChatPorGestoDeBorda
-                    }
-                    idRestaurarAbas -> alternarRestaurarAbasAoAbrir()
-                    idManterHiggsfieldPronto -> alternarManterHiggsfieldPronto()
-                    idAcessibilidade -> {
-                        preferencias.acessibilidadeDasPaginas = !preferencias.acessibilidadeDasPaginas
-                        Toast.makeText(this@AtividadePrincipalDoNavegadorChromebrothers, R.string.acessibilidade_vale_ao_reabrir, Toast.LENGTH_SHORT).show()
-                    }
-                    idModoImersivo -> {
-                        preferencias.modoImersivo = !preferencias.modoImersivo
-                        aplicarModoImersivo()
-                    }
-                    idSugestoesOnline -> {
-                        preferencias.sugestoesDePesquisaOnline = !preferencias.sugestoesDePesquisaOnline
-                        if (!preferencias.sugestoesDePesquisaOnline) {
-                            buscadorDeSugestoesDePesquisa.cancelar()
-                            ultimasPesquisasSugeridas = emptyList()
-                        }
-                    }
-                    idAtualizarModelos -> atualizarListasDeModelosDosMcps()
-                    idAparencia -> mostrarEscolhaDaAparenciaDoNavegador()
-                    idMotorBusca -> mostrarEscolhaDoMotorDeBuscaDoNavegador()
-                    idApresentacaoSites -> mostrarEscolhaDaApresentacaoDosSitesDoNavegador()
+                    idConfiguracoes -> abrirTelaDeConfiguracoes()
                     idChat -> painelDoChat.alternar()
                     in componentePorIdDoItem -> {
                         abrirComponenteGravadoPeloMenuOverflow(
@@ -4569,6 +4488,150 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 AtividadePrincipalTerciariaDoNavegadorChromebrothers::class.java
             else -> AtividadePrincipalDoNavegadorChromebrothers::class.java
         }
+
+    /** Menu ⋮ → Configurações: o que antes eram interruptores e escolhas soltos no menu. */
+    private fun abrirTelaDeConfiguracoes() {
+        esconderTeclado()
+        val papeis = getSystemService(android.app.role.RoleManager::class.java)
+        val podeSerPadrao = papeis?.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER) == true
+        fun ligadoDesligado(ligado: Boolean) = if (ligado) "Ligado" else "Desligado"
+        val itens = buildList {
+            add(ItemDasConfiguracoes.Secao("Navegação"))
+            if (podeSerPadrao) {
+                add(
+                    ItemDasConfiguracoes.Acao(
+                        "Navegador padrão",
+                        valor = {
+                            if (papeis?.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER) == true) {
+                                "O ChromeBrothers abre os links do aparelho"
+                            } else {
+                                "Toque para abrir os links do aparelho aqui"
+                            }
+                        },
+                        abrir = {
+                            runCatching {
+                                pedidoDeNavegadorPadrao.launch(papeis!!.createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER))
+                            }
+                        },
+                    ),
+                )
+            }
+            add(ItemDasConfiguracoes.Acao("Busca", { preferencias.motor.nome }) { mostrarEscolhaDoMotorDeBuscaDoNavegador() })
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    "Sugestões de pesquisa online",
+                    "Enquanto digita na barra, pergunta ao buscador o que completar.",
+                    { preferencias.sugestoesDePesquisaOnline },
+                ) { alternarSugestoesDePesquisaOnline() },
+            )
+            add(
+                ItemDasConfiguracoes.Acao("Sites (user agent)", { rotuloDoModoDeSite(preferencias.modoDeSite) }) {
+                    mostrarEscolhaDaApresentacaoDosSitesDoNavegador()
+                },
+            )
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    getString(R.string.bloquear_anuncios),
+                    "Lista EasyList e proteção contra rastreamento.",
+                    { preferencias.bloquearAnuncios },
+                ) { interruptorDeBloqueioDeAnuncio.isChecked = !interruptorDeBloqueioDeAnuncio.isChecked },
+            )
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    getString(R.string.capturar_midia_para_download),
+                    "Mostra o botão de baixar quando a página toca um vídeo.",
+                    { preferencias.capturarMidiaParaDownload },
+                ) { definirCapturaDeMidiaParaDownload(!preferencias.capturarMidiaParaDownload) },
+            )
+
+            add(ItemDasConfiguracoes.Secao("Aparência"))
+            add(
+                ItemDasConfiguracoes.Acao("Tema", {
+                    getString(if (preferencias.aparenciaEscura) R.string.aparencia_escura_do_navegador else R.string.aparencia_clara_do_navegador)
+                }) { mostrarEscolhaDaAparenciaDoNavegador() },
+            )
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    getString(R.string.modo_imersivo_no_menu),
+                    "Barras do sistema voltam por alguns segundos ao deslizar da borda.",
+                    { preferencias.modoImersivo },
+                ) {
+                    preferencias.modoImersivo = !preferencias.modoImersivo
+                    aplicarModoImersivo()
+                },
+            )
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    getString(R.string.abrir_e_fechar_chat_por_gesto_de_borda_no_menu),
+                    null,
+                    { preferencias.abrirEFecharChatPorGestoDeBorda },
+                ) { preferencias.abrirEFecharChatPorGestoDeBorda = !preferencias.abrirEFecharChatPorGestoDeBorda },
+            )
+
+            add(ItemDasConfiguracoes.Secao("Abas e desempenho"))
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    getString(R.string.restaurar_abas_ao_abrir_no_menu),
+                    null,
+                    { preferencias.restaurarAbasAoAbrir },
+                ) { alternarRestaurarAbasAoAbrir() },
+            )
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    getString(R.string.manter_higgsfield_pronto_no_menu),
+                    "Deixa uma cópia do site carregada para abrir na hora (gasta memória).",
+                    { preferencias.manterHiggsfieldPronto },
+                ) { alternarManterHiggsfieldPronto() },
+            )
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    getString(R.string.pre_carregar_paineis_da_colecao_no_menu),
+                    "Componentes da coleção abrem prontos.",
+                    { preferencias.preCarregarPaineisDaColecao },
+                ) {
+                    preferencias.preCarregarPaineisDaColecao = !preferencias.preCarregarPaineisDaColecao
+                    agendarWarmStartDosPaineisDaColecao(imediato = true)
+                },
+            )
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    getString(R.string.acessibilidade_das_paginas_no_menu),
+                    "Desligar alivia páginas pesadas; vale ao reabrir o app.",
+                    { preferencias.acessibilidadeDasPaginas },
+                ) {
+                    preferencias.acessibilidadeDasPaginas = !preferencias.acessibilidadeDasPaginas
+                    Toast.makeText(this@AtividadePrincipalDoNavegadorChromebrothers, R.string.acessibilidade_vale_ao_reabrir, Toast.LENGTH_SHORT).show()
+                },
+            )
+
+            add(ItemDasConfiguracoes.Secao("Privacidade"))
+            add(ItemDasConfiguracoes.Acao("Histórico", { "Ver, buscar e apagar" }) { abrirTelaDoHistorico() })
+
+            add(ItemDasConfiguracoes.Secao("Geração e IA"))
+            add(
+                ItemDasConfiguracoes.Acao(getString(R.string.atualizar_listas_de_modelos_no_menu), { "Higgsfield, Topview, Magnific e outros" }) {
+                    atualizarListasDeModelosDosMcps()
+                },
+            )
+        }
+        TelaDeConfiguracoesDoNavegador(this, paletaAtual(), itens).mostrar()
+    }
+
+    private fun alternarSugestoesDePesquisaOnline() {
+        preferencias.sugestoesDePesquisaOnline = !preferencias.sugestoesDePesquisaOnline
+        if (!preferencias.sugestoesDePesquisaOnline) {
+            buscadorDeSugestoesDePesquisa.cancelar()
+            ultimasPesquisasSugeridas = emptyList()
+        }
+    }
+
+    private fun rotuloDoModoDeSite(modo: ModoDeApresentacaoDoSite): String = getString(
+        when (modo) {
+            ModoDeApresentacaoDoSite.CELULAR -> R.string.apresentacao_celular_do_navegador
+            ModoDeApresentacaoDoSite.COMPUTADOR -> R.string.apresentacao_computador_do_navegador
+            else -> R.string.apresentacao_tablet_do_navegador
+        },
+    )
 
     private fun abrirTelaDoHistorico() {
         esconderTeclado()
