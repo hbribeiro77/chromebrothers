@@ -1900,15 +1900,42 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             }
         }
         campoEndereco.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            private var textoAntes = ""
+            private var inicioDaEdicao = 0
+            private var removidosNaEdicao = 0
+
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {
+                textoAntes = s?.toString().orEmpty()
+                inicioDaEdicao = start
+                removidosNaEdicao = count
+            }
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 // Inserção que termina no fim do texto = pessoa digitando (apagar não autocompleta).
                 digitouNoFimDaBarra = count > 0 && start + count == (s?.length ?: 0)
             }
             override fun afterTextChanged(s: Editable?) {
                 if (aplicandoAutocompletar) return
+                val anterior = autocompletarAtual
                 autocompletarAtual = null
                 if (!campoEndereco.hasFocus() || s == null) return
+                // Teclado compondo a palavra mexeu só no digitado: tira o resto da sugestão antiga.
+                val sobra = anterior?.let { (digitadoAntes, completo) ->
+                    com.chromebrothers.navegador.regras.SugestaoVelhaDoAutocompletarDaBarra.tamanhoQueSobrou(
+                        digitadoAntes, completo, textoAntes, inicioDaEdicao, removidosNaEdicao, s.toString(),
+                    )
+                } ?: 0
+                if (sobra > 0) {
+                    val fimDaEdicao = s.length - sobra
+                    aplicandoAutocompletar = true
+                    try {
+                        s.delete(fimDaEdicao, s.length)
+                    } finally {
+                        aplicandoAutocompletar = false
+                    }
+                    // Só autocompleta de novo se a edição acrescentou letra (apagar não completa).
+                    digitouNoFimDaBarra = s.length > (anterior?.first?.length ?: 0)
+                    if (campoEndereco.selectionEnd != s.length) campoEndereco.setSelection(s.length)
+                }
                 val digitado = s.toString()
                 if (digitouNoFimDaBarra && campoEndereco.selectionEnd == digitado.length) {
                     aplicarAutocompletarNaBarra(s, digitado)
