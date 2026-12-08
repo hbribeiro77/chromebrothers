@@ -84,9 +84,41 @@ class GravacaoDaMidiaGeradaPeloHiggsfieldNaBibliotecaDoChromebrothers(
             val arquivo = File(pasta, "$chave.mp4")
             arquivo.writeBytes(bytes)
             val refs = copiarReferencias(chave, refsBytes)
+            val titulo = prompt.take(80).ifBlank { "Vídeo gerado" }
+            return registrarVideo(arquivo, chave, titulo, origemNormalizada, modelo, prompt, refs, idDaReceita)
+        }
+    }
+
+    /** Vídeo pronto num arquivo (ex.: exportado pelo Estúdio): o arquivo é movido para a biblioteca. */
+    fun guardarVideoDoArquivo(origemDoArquivo: File, titulo: String, origem: String): VideoHiggsfieldGuardado? {
+        if (!origemDoArquivo.isFile || origemDoArquivo.length() <= 0L) return null
+        synchronized(travaDaBibliotecaGerada) {
+            val pasta = File(context.filesDir, "biblioteca-de-videos-higgsfield")
+            pasta.mkdirs()
+            val origemNormalizada = OrigemDaMidiaNaBibliotecaDoNavegador.parse(origem)
+            val chave = "$origemNormalizada-${UUID.randomUUID()}"
+            val arquivo = File(pasta, "$chave.mp4")
+            if (!origemDoArquivo.renameTo(arquivo)) {
+                origemDoArquivo.copyTo(arquivo, overwrite = true)
+                origemDoArquivo.delete()
+            }
+            return registrarVideo(arquivo, chave, titulo, origemNormalizada, "", "", emptyList(), "")
+        }
+    }
+
+    private fun registrarVideo(
+        arquivo: File,
+        chave: String,
+        titulo: String,
+        origemNormalizada: String,
+        modelo: String,
+        prompt: String,
+        refs: List<String>,
+        idDaReceita: String,
+    ): VideoHiggsfieldGuardado {
+        run {
             val gravacao = GravacaoDaBibliotecaDeVideosNoArmazenamentoDoAplicativo(context)
             val biblioteca = gravacao.carregar()
-            val titulo = prompt.take(80).ifBlank { "Vídeo gerado" }
             // file:// para o ExoPlayer / abrirArquivoBaixado (caminho absoluto falhava no Decisao http-only).
             val endereco = arquivo.toURI().toString()
             biblioteca.registrar(

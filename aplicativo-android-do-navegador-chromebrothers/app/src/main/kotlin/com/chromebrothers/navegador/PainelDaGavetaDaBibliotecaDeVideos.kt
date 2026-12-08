@@ -274,6 +274,8 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     /** Tela inicial do Estúdio aberta na aba (fica atrás do editor; a aba não fecha quando a edição acaba). */
     private var estudioNaAba = false
     private var telaDoEstudio: TelaInicialDoEstudioDeCriacao? = null
+    private var editorDeVideo: EditorDeVideoDoEstudio? = null
+    private val gravacaoDosProjetosDeVideo by lazy { GravacaoDosProjetosDeVideoDoEstudio(activity) }
     private var paiDoVisorNaGaveta: ViewGroup? = null
     private var indiceDoVisorNaGaveta = -1
     private var parametrosDoVisorNaGaveta: ViewGroup.LayoutParams? = null
@@ -300,15 +302,26 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         val tela = TelaInicialDoEstudioDeCriacao(
             activity,
             gravacaoDoRascunho,
+            gravacaoDosProjetosDeVideo,
             aoNovaImagem = {
                 abrirComposicaoVazia()
                 mostrarPainelPorTrasDoEditorMaximizado()
+            },
+            aoNovoVideo = {
+                editorDeVideo?.abrirNovo()
+                sincronizarSuporteDaAba()
             },
             aoContinuarRascunho = { id ->
                 continuarEdicao(id)
                 mostrarPainelPorTrasDoEditorMaximizado()
             },
-            aoPedirParaApagarRascunho = { id -> confirmarApagarProjetoDoEstudio(id) },
+            aoAbrirProjetoDeVideo = { id ->
+                if (editorDeVideo?.abrirProjeto(id) != true) {
+                    Toast.makeText(activity, R.string.rascunho_da_edicao_indisponivel, Toast.LENGTH_LONG).show()
+                }
+                sincronizarSuporteDaAba()
+            },
+            aoPedirParaApagarRascunho = { id, ehVideo -> confirmarApagarProjetoDoEstudio(id, ehVideo) },
         )
         suporte.addView(
             tela.vista,
@@ -316,6 +329,18 @@ class PainelDaGavetaDaBibliotecaDeVideos(
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
         telaDoEstudio = tela
+        val video = EditorDeVideoDoEstudio(
+            activity,
+            gravacaoDosProjetosDeVideo,
+            aoVoltar = { sincronizarSuporteDaAba() },
+            aoProjetoGuardado = { telaDoEstudio?.atualizar() },
+        )
+        suporte.addView(
+            video.vista,
+            1,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        editorDeVideo = video
         botaoEstudio.visibility = View.VISIBLE
     }
 
@@ -337,6 +362,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     fun fecharEstudioDaAba() {
         if (!estudioNaAba) return
         estudioNaAba = false
+        editorDeVideo?.fechar()
         telaDoEstudio?.limpar()
         sincronizarSuporteDaAba()
     }
@@ -345,7 +371,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     private fun sincronizarSuporteDaAba() {
         val suporte = suporteDaAbaDoEditor ?: return
         val temAlgo = editorNaAba || estudioNaAba
-        val telaVisivel = estudioNaAba && !editorNaAba
+        val telaVisivel = estudioNaAba && !editorNaAba && editorDeVideo?.estaAberto() != true
         val vistaDaTela = telaDoEstudio?.vista
         val telaApareceu = telaVisivel && vistaDaTela?.visibility != View.VISIBLE
         vistaDaTela?.visibility = if (telaVisivel) View.VISIBLE else View.GONE
@@ -379,7 +405,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         }
     }
 
-    private fun confirmarApagarProjetoDoEstudio(id: String) {
+    private fun confirmarApagarProjetoDoEstudio(id: String, ehVideo: Boolean) {
         mostrarCaixaDoEditor(
             titulo = activity.getString(R.string.titulo_da_confirmacao_de_apagar_projeto_do_estudio),
             mensagem = activity.getString(R.string.mensagem_da_confirmacao_de_apagar_projeto_do_estudio),
@@ -387,9 +413,9 @@ class PainelDaGavetaDaBibliotecaDeVideos(
             textoConfirmar = activity.getString(R.string.apagar_projeto_do_estudio),
             corConfirmar = Color.parseColor("#F28B82"),
         ) {
-            if (editandoImagem && idDoRascunhoAberto == id) return@mostrarCaixaDoEditor
+            if (!ehVideo && editandoImagem && idDoRascunhoAberto == id) return@mostrarCaixaDoEditor
             gravadorDeRascunho.execute {
-                gravacaoDoRascunho.apagar(id)
+                if (ehVideo) gravacaoDosProjetosDeVideo.apagar(id) else gravacaoDoRascunho.apagar(id)
                 activity.runOnUiThread {
                     chaveDaListaDeRascunhos = null
                     telaDoEstudio?.atualizar()
@@ -411,6 +437,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         if (!editorNaAba && !estudioNaAba) return
         editorOcultoPorTrocaDeAba = ocultar
         if (ocultar && editorNaAba) chromeEstudio?.fecharPaineis()
+        if (ocultar) editorDeVideo?.pausar()
         sincronizarSuporteDaAba()
     }
 
@@ -984,7 +1011,9 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         if (estudioNaAba && !editorNaAba && !editandoImagem && !editorOcultoPorTrocaDeAba &&
             painel.visibility != View.VISIBLE
         ) {
-            aoSairDaAbaDoEditor?.invoke()
+            // No editor de vídeo o Voltar volta para a tela inicial; nela, fecha a aba.
+            val video = editorDeVideo
+            if (video != null && video.estaAberto()) video.voltar() else aoSairDaAbaDoEditor?.invoke()
             return true
         }
         if (editandoImagem && editor.selecaoAtivaDaFerramentaDeRecorte()) {
@@ -1282,6 +1311,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         OrigemDaMidiaNaBibliotecaDoNavegador.MAGNIFIC,
         OrigemDaMidiaNaBibliotecaDoNavegador.VIVIX,
         OrigemDaMidiaNaBibliotecaDoNavegador.PAGINA,
+        OrigemDaMidiaNaBibliotecaDoNavegador.ESTUDIO,
         OrigemDaMidiaNaBibliotecaDoNavegador.DESCONHECIDO,
     )
 

@@ -9,9 +9,10 @@ object OrigemDaMidiaNaBibliotecaDoNavegador {
     const val MAGNIFIC = "magnific"
     const val VIVIX = "vivix"
     const val PAGINA = "pagina"
+    const val ESTUDIO = "estudio"
     const val DESCONHECIDO = "desconhecido"
 
-    private val conhecidas = setOf(HIGGSFIELD, SJINN, TOPVIEW, MAGNIFIC, VIVIX, PAGINA)
+    private val conhecidas = setOf(HIGGSFIELD, SJINN, TOPVIEW, MAGNIFIC, VIVIX, PAGINA, ESTUDIO)
 
     fun parse(bruto: String?): String {
         val normalizada = bruto?.trim()?.lowercase(Locale.ROOT).orEmpty()
@@ -25,6 +26,7 @@ object OrigemDaMidiaNaBibliotecaDoNavegador {
         MAGNIFIC -> "Magnific"
         VIVIX -> "Vivix"
         PAGINA -> "Página"
+        ESTUDIO -> "Estúdio"
         else -> "Desconhecido"
     }
 }
