@@ -8,4 +8,6 @@ class EstadoDoArrasteDaBiblioteca(
     val tipo: String, // "image" | "video"
     val caminhoLocal: String,
     val id: String,
+    /** Camada arrastada do editor: não libera a página sob a gaveta e soltar sobre o editor cancela. */
+    val daCamadaDoEditor: Boolean = false,
 )

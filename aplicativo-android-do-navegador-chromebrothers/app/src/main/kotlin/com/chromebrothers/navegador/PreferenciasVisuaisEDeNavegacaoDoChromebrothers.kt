@@ -182,6 +182,13 @@ class PreferenciasVisuaisEDeNavegacaoDoChromebrothers(context: Context) {
             prefs.edit().putBoolean(CHAVE_RESTAURAR_ABAS_AO_ABRIR, valor).apply()
         }
 
+    /** Editor de imagem abre em tela cheia (padrão); desmarcado, abre numa aba do navegador. */
+    var abrirEditorDeImagemMaximizado: Boolean
+        get() = prefs.getBoolean(CHAVE_ABRIR_EDITOR_DE_IMAGEM_MAXIMIZADO, true)
+        set(valor) {
+            prefs.edit().putBoolean(CHAVE_ABRIR_EDITOR_DE_IMAGEM_MAXIMIZADO, valor).apply()
+        }
+
     /** Pedir sugestões de pesquisa ao motor de busca enquanto se digita na barra. */
     var sugestoesDePesquisaOnline: Boolean
         get() = prefs.getBoolean(CHAVE_SUGESTOES_DE_PESQUISA_ONLINE, true)
@@ -301,6 +308,7 @@ class PreferenciasVisuaisEDeNavegacaoDoChromebrothers(context: Context) {
         private const val CHAVE_HISTORICO_DE_PAGINAS = "historico_de_paginas_visitadas"
         private const val CHAVE_MODOS_DO_TECLADO_POR_SITE = "modos_do_teclado_por_site"
         private const val CHAVE_RESTAURAR_ABAS_AO_ABRIR = "restaurar_abas_ao_abrir"
+        private const val CHAVE_ABRIR_EDITOR_DE_IMAGEM_MAXIMIZADO = "abrir_editor_de_imagem_maximizado"
         private const val CHAVE_MANTER_HIGGSFIELD_PRONTO = "manter_higgsfield_pronto"
         private const val CHAVE_ACESSIBILIDADE_DAS_PAGINAS = "acessibilidade_das_paginas"
         private const val CHAVE_MODO_IMERSIVO = "modo_imersivo"

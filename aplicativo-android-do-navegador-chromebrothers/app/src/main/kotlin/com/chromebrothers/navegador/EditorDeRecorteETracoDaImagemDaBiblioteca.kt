@@ -926,6 +926,67 @@ class EditorDeRecorteETracoDaImagemDaBiblioteca(
         return bitmap
     }
 
+    /**
+     * Só a camada [id], como aparece na tela (opacidade, ajustes, giro e espelho), com transparência e
+     * recortada à área que tem pixel — para o arrasto fantasma levar ao chat, MCP ou outra aba.
+     * Imagem sai na resolução dela; desenho/texto na da moldura. Camada escondida também sai (foi pedida).
+     */
+    fun bitmapRecortadoDaCamada(id: Int): Bitmap? {
+        val peca = objetos.find { it.id == id } ?: return null
+        if (molduraLargura <= 0 || molduraAltura <= 0) return null
+        if (peca is Peca.Imagem && peca.bitmap.isRecycled) return null
+        // Caixa da camada; o desenho não tem caixa própria (traços na moldura toda).
+        var esquerda = Float.MAX_VALUE
+        var topo = Float.MAX_VALUE
+        var direita = -Float.MAX_VALUE
+        var base = -Float.MAX_VALUE
+        if (peca is Peca.Folha || peca.largura <= 0f || peca.altura <= 0f) {
+            esquerda = 0f; topo = 0f; direita = molduraLargura.toFloat(); base = molduraAltura.toFloat()
+        }
+        if (peca.largura > 0f && peca.altura > 0f) {
+            cantosDaPeca(peca).forEach { c ->
+                esquerda = minOf(esquerda, c.x); topo = minOf(topo, c.y)
+                direita = maxOf(direita, c.x); base = maxOf(base, c.y)
+            }
+        }
+        val largura = direita - esquerda
+        val altura = base - topo
+        if (largura <= 0f || altura <= 0f) return null
+        var densidade = if (peca is Peca.Imagem) (peca.bitmap.width / peca.largura.coerceAtLeast(1f)).coerceAtLeast(1f) else 1f
+        densidade *= CrescimentoDaCamadaDeImagemParaOTraco.escala(largura * densidade, altura * densidade)
+        val inteira = try {
+            Bitmap.createBitmap(
+                CrescimentoDaCamadaDeImagemParaOTraco.tamanhoEmPixels(largura, densidade),
+                CrescimentoDaCamadaDeImagemParaOTraco.tamanhoEmPixels(altura, densidade),
+                Bitmap.Config.ARGB_8888,
+            )
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
+        inteira.setHasAlpha(true)
+        val tela = Canvas(inteira)
+        tela.scale(inteira.width / largura, inteira.height / altura)
+        tela.translate(-esquerda, -topo)
+        val salvo = tela.saveLayer(null, null)
+        desenharPeca(tela, peca, usarCache = false)
+        tela.restoreToCount(salvo)
+        val limites = com.chromebrothers.navegador.regras.RecorteDaAreaPintadaDaCamada.limites(inteira.width, inteira.height) { y, linha ->
+            inteira.getPixels(linha, 0, inteira.width, 0, y, inteira.width, 1)
+        }
+        if (limites == null) {
+            inteira.recycle()
+            return null
+        }
+        if (limites.largura == inteira.width && limites.altura == inteira.height) return inteira
+        val recortada = try {
+            Bitmap.createBitmap(inteira, limites.esquerda, limites.topo, limites.largura, limites.altura)
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+        if (recortada != null && recortada !== inteira) inteira.recycle()
+        return recortada ?: inteira
+    }
+
     fun alternarVisibilidadeDaCamada(id: Int) {
         val peca = objetos.find { it.id == id } ?: return
         peca.visivel = VisibilidadeDaCamadaDaComposicao.aposAlternar(peca.visivel)

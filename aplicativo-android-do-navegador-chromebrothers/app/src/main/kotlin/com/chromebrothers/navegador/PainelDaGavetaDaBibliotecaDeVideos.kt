@@ -44,6 +44,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.chromebrothers.navegador.regras.AbrirComposicaoVaziaDaEdicao
 import com.chromebrothers.navegador.regras.AcompanhamentoDosDownloadsDeMidiaNaGaveta
 import com.chromebrothers.navegador.regras.BarraContextualDoEditorDeImagem
+import com.chromebrothers.navegador.regras.MidiaMisturadaNaGavetaDaBiblioteca
 import com.chromebrothers.navegador.regras.CoresNoMenuDaFerramenta
 import com.chromebrothers.navegador.regras.BibliotecaDeImagensCapturadasDoNavegador
 import com.chromebrothers.navegador.regras.DestinoDoToqueNaImagemDaGaveta
@@ -67,7 +68,6 @@ import com.chromebrothers.navegador.regras.BibliotecaDeVideosDoNavegador
 import com.chromebrothers.navegador.regras.ItemDaBibliotecaDeImagensCapturadas
 import com.chromebrothers.navegador.regras.ItemDaBibliotecaDeComponentesHtmlDaColecao
 import com.chromebrothers.navegador.regras.ItemDaBibliotecaDeVideos
-import com.chromebrothers.navegador.regras.FiltroPorOrigemNaBibliotecaDeMidia
 import com.chromebrothers.navegador.regras.OrigemDaMidiaNaBibliotecaDoNavegador
 import java.io.File
 import com.chromebrothers.navegador.regras.ResultadoDoEnvioDeImagemDoComponenteParaCamadaDoEditor
@@ -105,8 +105,8 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     private val textoVazio: TextView = activity.findViewById(R.id.texto_vazio_da_biblioteca_de_videos)
     private val botaoRecentes: Button = activity.findViewById(R.id.botao_secao_recentes_da_biblioteca_de_videos)
     private val botaoFavoritos: Button = activity.findViewById(R.id.botao_secao_favoritos_da_biblioteca_de_videos)
-    private val botaoVideos: Button = activity.findViewById(R.id.botao_secao_videos_da_biblioteca)
-    private val botaoImagens: Button = activity.findViewById(R.id.botao_secao_imagens_da_biblioteca)
+    private val botaoMidia: Button = activity.findViewById(R.id.botao_secao_videos_da_biblioteca)
+    private val linhaDeTiposDaMidia: LinearLayout = activity.findViewById(R.id.linha_tipos_da_midia_da_biblioteca)
     private val botaoBaixados: Button = activity.findViewById(R.id.botao_secao_baixados_da_biblioteca)
     private val botaoPaginas: Button = activity.findViewById(R.id.botao_secao_paginas_da_biblioteca)
     private val botaoBaixarCopiadas: Button = activity.findViewById(R.id.botao_baixar_imagens_copiadas_da_biblioteca)
@@ -116,6 +116,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     private val grupoDeAcoesDaComposicao: View = activity.findViewById(R.id.grupo_de_acoes_da_composicao_de_imagem)
     private val listaDeRascunhos: LinearLayout = activity.findViewById(R.id.lista_de_rascunhos_da_edicao_de_imagem)
     private val botaoNovaComposicao: Button = activity.findViewById(R.id.botao_nova_composicao_de_imagem)
+    private val botaoEstudio: View = activity.findViewById(R.id.botao_estudio_da_gaveta_da_biblioteca)
     private val botaoFecharImagem: ImageButton = activity.findViewById(R.id.botao_fechar_imagem_ampliada_da_biblioteca)
     private val gravacaoDoRascunho = GravacaoDoRascunhoDaEdicaoDeImagem(activity)
     private val gravadorDeRascunho = Executors.newSingleThreadExecutor()
@@ -203,7 +204,8 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     private val curvaDaGaveta = PathInterpolator(0.2f, 0f, 0f, 1f)
     private val formatoDaData = SimpleDateFormat("d MMM, HH:mm", Locale("pt", "BR"))
     private var mostrandoFavoritos = false
-    private var secao = SecaoDaGaveta.VIDEOS
+    private var secao = SecaoDaGaveta.MIDIA
+    private var tipoDaMidia = MidiaMisturadaNaGavetaDaBiblioteca.Tipo.TUDO
     private var observacaoDosDownloads: (() -> Unit)? = null
     private var fechando = false
     /** Estado temporário: página descoberta enquanto o arraste da biblioteca está ativo. */
@@ -261,14 +263,287 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     private var camadasAbertasPeloArraste = false
     private val miniaturasDeDesenho = mutableListOf<Bitmap>()
 
+    // ---- Editor numa aba do navegador (restaurado) ou em tela cheia (maximizado) ----
+    // O bloco inteiro do visor (editor + chrome do estúdio) muda de pai: gaveta ↔ área da página.
+
+    /** Suporte do editor na área da página; null onde não há navegador por trás (player nativo). */
+    private var suporteDaAbaDoEditor: FrameLayout? = null
+    private var editorNaAba = false
+    /** A aba Estúdio/Editor não é a ativa (vale para o editor na aba e para a tela inicial do Estúdio). */
+    private var editorOcultoPorTrocaDeAba = false
+    /** Tela inicial do Estúdio aberta na aba (fica atrás do editor; a aba não fecha quando a edição acaba). */
+    private var estudioNaAba = false
+    private var telaDoEstudio: TelaInicialDoEstudioDeCriacao? = null
+    private var paiDoVisorNaGaveta: ViewGroup? = null
+    private var indiceDoVisorNaGaveta = -1
+    private var parametrosDoVisorNaGaveta: ViewGroup.LayoutParams? = null
+
+    /** A Activity cria/ativa a aba "Editor" (o editor já está na área da página). */
+    var aoEntrarNaAbaDoEditor: (() -> Unit)? = null
+
+    /** A Activity fecha a aba "Editor" (o editor já saiu dela: maximizou ou a edição acabou). */
+    var aoSairDaAbaDoEditor: (() -> Unit)? = null
+
+    /** Liga o modo "aba": sem isto o editor só abre em tela cheia. */
+    fun ligarAbaDoEditor(areaDaPagina: FrameLayout) {
+        if (suporteDaAbaDoEditor != null) return
+        val suporte = FrameLayout(activity).apply {
+            visibility = View.GONE
+            isClickable = true
+            elevation = 28f * activity.resources.displayMetrics.density
+        }
+        areaDaPagina.addView(
+            suporte,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        suporteDaAbaDoEditor = suporte
+        val tela = TelaInicialDoEstudioDeCriacao(
+            activity,
+            gravacaoDoRascunho,
+            aoNovaImagem = {
+                abrirComposicaoVazia()
+                mostrarPainelPorTrasDoEditorMaximizado()
+            },
+            aoContinuarRascunho = { id ->
+                continuarEdicao(id)
+                mostrarPainelPorTrasDoEditorMaximizado()
+            },
+            aoPedirParaApagarRascunho = { id -> confirmarApagarProjetoDoEstudio(id) },
+        )
+        suporte.addView(
+            tela.vista,
+            0,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        telaDoEstudio = tela
+        botaoEstudio.visibility = View.VISIBLE
+    }
+
+    /** Abre (ou volta para) a aba Estúdio. Sem área da página (player nativo) não há Estúdio. */
+    fun abrirEstudio(): Boolean {
+        if (suporteDaAbaDoEditor == null) return false
+        estudioNaAba = true
+        editorOcultoPorTrocaDeAba = false
+        sincronizarSuporteDaAba()
+        telaDoEstudio?.atualizar()
+        esconderGavetaSemMexerNoEditor()
+        aoEntrarNaAbaDoEditor?.invoke()
+        return true
+    }
+
+    fun estudioEstaAberto(): Boolean = estudioNaAba
+
+    /** A Activity fechou a aba Estúdio (X da aba, fechar em lote, endereço digitado nela). */
+    fun fecharEstudioDaAba() {
+        if (!estudioNaAba) return
+        estudioNaAba = false
+        telaDoEstudio?.limpar()
+        sincronizarSuporteDaAba()
+    }
+
+    /** O que aparece na área da página: o editor (se está na aba) ou a tela inicial do Estúdio. */
+    private fun sincronizarSuporteDaAba() {
+        val suporte = suporteDaAbaDoEditor ?: return
+        val temAlgo = editorNaAba || estudioNaAba
+        val telaVisivel = estudioNaAba && !editorNaAba
+        val vistaDaTela = telaDoEstudio?.vista
+        val telaApareceu = telaVisivel && vistaDaTela?.visibility != View.VISIBLE
+        vistaDaTela?.visibility = if (telaVisivel) View.VISIBLE else View.GONE
+        suporte.visibility = if (temAlgo && !editorOcultoPorTrocaDeAba) View.VISIBLE else View.GONE
+        if (suporte.visibility == View.VISIBLE) suporte.bringToFront()
+        if (telaApareceu) telaDoEstudio?.atualizar()
+    }
+
+    /** Editor aberto pela tela do Estúdio em tela cheia: a gaveta (fechada) precisa aparecer por trás dele. */
+    private fun mostrarPainelPorTrasDoEditorMaximizado() {
+        if (!editandoImagem || editorNaAba) return
+        fechando = false
+        gaveta.animate().cancel()
+        fundo.animate().cancel()
+        gaveta.translationX = 0f
+        fundo.alpha = 1f
+        painel.visibility = View.VISIBLE
+        visor.visibility = View.VISIBLE
+        visor.bringToFront()
+        atualizar()
+        avisarModoDaJanelaDoEditor()
+    }
+
+    /** A edição saiu da aba: com o Estúdio aberto a aba fica (mostra a tela inicial); sem ele, a aba fecha. */
+    private fun deixarAAbaDoEditor() {
+        if (estudioNaAba) {
+            sincronizarSuporteDaAba()
+            telaDoEstudio?.atualizar()
+        } else {
+            aoSairDaAbaDoEditor?.invoke()
+        }
+    }
+
+    private fun confirmarApagarProjetoDoEstudio(id: String) {
+        mostrarCaixaDoEditor(
+            titulo = activity.getString(R.string.titulo_da_confirmacao_de_apagar_projeto_do_estudio),
+            mensagem = activity.getString(R.string.mensagem_da_confirmacao_de_apagar_projeto_do_estudio),
+            textoInicial = null,
+            textoConfirmar = activity.getString(R.string.apagar_projeto_do_estudio),
+            corConfirmar = Color.parseColor("#F28B82"),
+        ) {
+            if (editandoImagem && idDoRascunhoAberto == id) return@mostrarCaixaDoEditor
+            gravadorDeRascunho.execute {
+                gravacaoDoRascunho.apagar(id)
+                activity.runOnUiThread {
+                    chaveDaListaDeRascunhos = null
+                    telaDoEstudio?.atualizar()
+                }
+            }
+        }
+    }
+
+    fun editorEstaNaAba(): Boolean = editorNaAba
+
+    /** Editando em tela cheia (o modo imersivo só vale assim; na aba o navegador fica à vista). */
+    fun estaEditandoMaximizado(): Boolean = editandoImagem && !editorNaAba
+
+    /** Editando e o editor à vista (na aba Editor escondida por troca de aba, não conta). */
+    fun editorAVista(): Boolean = editandoImagem && !(editorNaAba && editorOcultoPorTrocaDeAba)
+
+    /** Fora da aba Editor o editor some (a edição continua como está). */
+    fun ocultarEditorPorTrocaDeAba(ocultar: Boolean) {
+        if (!editorNaAba && !estudioNaAba) return
+        editorOcultoPorTrocaDeAba = ocultar
+        if (ocultar && editorNaAba) chromeEstudio?.fecharPaineis()
+        sincronizarSuporteDaAba()
+    }
+
+    /** Ao começar (ou retomar) uma edição: aba ou tela cheia, conforme a configuração. */
+    private fun posicionarEdicaoConformePreferencia() {
+        if (!editandoImagem) return
+        val naAba = com.chromebrothers.navegador.regras.AbaDoEditorDeImagemNoNavegador.abreNaAba(
+            temAreaDaPagina = suporteDaAbaDoEditor != null,
+            abrirMaximizado = preferenciasDoEditor.abrirEditorDeImagemMaximizado,
+        )
+        if (naAba) restaurarEditorNaAba() else if (editorNaAba) maximizarEditor()
+    }
+
+    /** Tela cheia → aba "Editor" dentro do navegador (a gaveta fecha; a edição segue igual). */
+    fun restaurarEditorNaAba() {
+        val suporte = suporteDaAbaDoEditor ?: return
+        if (!editandoImagem) return
+        if (!editorNaAba) {
+            soltarSobreposicaoDaGaveta()
+            val pai = visor.parent as? ViewGroup ?: return
+            paiDoVisorNaGaveta = pai
+            indiceDoVisorNaGaveta = pai.indexOfChild(visor)
+            parametrosDoVisorNaGaveta = visor.layoutParams
+            pai.removeView(visor)
+            suporte.addView(
+                visor,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+            )
+            editorNaAba = true
+        }
+        editorOcultoPorTrocaDeAba = false
+        visor.visibility = View.VISIBLE
+        sincronizarSuporteDaAba()
+        esconderGavetaSemMexerNoEditor()
+        aoEntrarNaAbaDoEditor?.invoke()
+        avisarModoDaJanelaDoEditor()
+    }
+
+    /** Aba "Editor" → tela cheia (a aba fecha e a gaveta volta por trás do editor, como sempre foi). */
+    fun maximizarEditor() {
+        if (!editorNaAba) return
+        devolverVisorAGaveta()
+        fechando = false
+        gaveta.animate().cancel()
+        fundo.animate().cancel()
+        gaveta.translationX = 0f
+        fundo.alpha = 1f
+        painel.visibility = View.VISIBLE
+        visor.visibility = View.VISIBLE
+        visor.bringToFront()
+        atualizar()
+        deixarAAbaDoEditor()
+        avisarModoDaJanelaDoEditor()
+    }
+
+    /**
+     * A Activity está fechando a aba "Editor" (X da aba, fechar em lote, endereço digitado nela):
+     * a edição vai para os rascunhos, como no Voltar, e o editor volta para a gaveta.
+     */
+    fun encerrarEdicaoDaAba() {
+        if (!editorNaAba) return
+        if (editandoImagem) {
+            prepararGravacaoAoSair()
+            abandonarEdicaoNaMemoria()
+        }
+        idDoRascunhoAberto = null
+        idRetomavelNaFoto = null
+        fecharVisor()
+        devolverVisorAGaveta()
+        avisarModoDaJanelaDoEditor()
+        if (estaAberto()) atualizar()
+    }
+
+    /** A edição acabou com o editor na aba (concluir, descartar, Voltar): a aba fecha junto. */
+    private fun sairDaAbaSeAEdicaoAcabou() {
+        if (!editorNaAba || editandoImagem) return
+        fecharVisor()
+        devolverVisorAGaveta()
+        deixarAAbaDoEditor()
+        avisarModoDaJanelaDoEditor()
+    }
+
+    private fun devolverVisorAGaveta() {
+        if (!editorNaAba) return
+        val pai = paiDoVisorNaGaveta ?: return
+        (visor.parent as? ViewGroup)?.removeView(visor)
+        val parametros = parametrosDoVisorNaGaveta
+        val indice = indiceDoVisorNaGaveta.coerceIn(0, pai.childCount)
+        if (parametros != null) pai.addView(visor, indice, parametros) else pai.addView(visor, indice)
+        editorNaAba = false
+        if (!estudioNaAba) editorOcultoPorTrocaDeAba = false
+        sincronizarSuporteDaAba()
+    }
+
+    /** Some com a gaveta na hora (sem a animação e sem o esconder(), que encerraria a edição). */
+    private fun esconderGavetaSemMexerNoEditor() {
+        if (painel.visibility != View.VISIBLE) return
+        restaurarBloqueioAposArrasteDaBiblioteca()
+        gaveta.animate().cancel()
+        fundo.animate().cancel()
+        fechando = false
+        painel.visibility = View.GONE
+        gaveta.translationX = 0f
+        fundo.alpha = 1f
+        soltarObservacaoDosDownloads()
+        esvaziarLista()
+        soltarMiniaturasDosDownloads()
+        soltarMiniaturasDasImagens()
+    }
+
+    private fun avisarModoDaJanelaDoEditor() {
+        chromeEstudio?.sincronizarModoDaJanela()
+        aoMudarEdicaoDeImagem?.invoke(editandoImagem)
+    }
+
     private val hospedeDoChrome = object : ChromeDeEstudioDoEditorDeImagem.Hospede {
         override fun voltarParaABiblioteca() = sairDaEdicaoGuardandoRascunho()
-        override fun inserirDaBiblioteca() = mostrarGavetaSobreAImagem()
+        override fun inserirDaBiblioteca() {
+            // A gaveta "sobre a imagem" mora no painel de tela cheia.
+            maximizarEditor()
+            mostrarGavetaSobreAImagem()
+        }
         override fun abrirVisualizadorDeMidia() {
             val abrir = aoAbrirVisualizadorDeMidia
             // Sem o componente (ainda não semeado): cai no inserir da biblioteca de antes.
-            if (abrir == null || !abrir()) mostrarGavetaSobreAImagem()
+            if (abrir == null || !abrir()) inserirDaBiblioteca()
         }
+        override fun podeAlternarMaximizado(): Boolean = suporteDaAbaDoEditor != null
+        override fun estaMaximizado(): Boolean = !editorNaAba
+        override fun alternarMaximizado() {
+            if (editorNaAba) maximizarEditor() else restaurarEditorNaAba()
+        }
+        override fun fecharEditor() = confirmarFechamentoDoEditor()
         override fun concluir() = mostrarOpcoesDeSalvar()
         override fun componentes() { aoAbrirComponentesDoEditor?.invoke() }
         override fun tamanhoDaMoldura() = pedirTamanhoDaMoldura()
@@ -354,6 +629,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         fundo.setOnClickListener { fecharGavetaOuRecolher() }
         activity.findViewById<View>(R.id.botao_fechar_gaveta_da_biblioteca_de_videos).setOnClickListener { fecharGavetaOuRecolher() }
         activity.findViewById<View>(R.id.botao_armazenamento_da_gaveta_da_biblioteca).setOnClickListener { aoAbrirArmazenamento?.invoke() }
+        botaoEstudio.setOnClickListener { abrirEstudio() }
         botaoRecentes.setOnClickListener {
             mostrandoFavoritos = false
             atualizar()
@@ -362,12 +638,8 @@ class PainelDaGavetaDaBibliotecaDeVideos(
             mostrandoFavoritos = true
             atualizar()
         }
-        botaoVideos.setOnClickListener {
-            secao = SecaoDaGaveta.VIDEOS
-            atualizar()
-        }
-        botaoImagens.setOnClickListener {
-            secao = SecaoDaGaveta.IMAGENS
+        botaoMidia.setOnClickListener {
+            secao = SecaoDaGaveta.MIDIA
             atualizar()
         }
         botaoBaixados.setOnClickListener {
@@ -700,6 +972,21 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     }
 
     fun tratarVolta(): Boolean {
+        if (editorNaAba) {
+            // Gaveta aberta por cima do navegador: o Voltar fecha a gaveta, não a edição da aba.
+            if (painel.visibility == View.VISIBLE) {
+                esconder()
+                return true
+            }
+            // Em outra aba, o Voltar é da página dessa aba.
+            if (editorOcultoPorTrocaDeAba) return false
+        }
+        if (estudioNaAba && !editorNaAba && !editandoImagem && !editorOcultoPorTrocaDeAba &&
+            painel.visibility != View.VISIBLE
+        ) {
+            aoSairDaAbaDoEditor?.invoke()
+            return true
+        }
         if (editandoImagem && editor.selecaoAtivaDaFerramentaDeRecorte()) {
             editor.cancelarSelecaoAtivaDoLaco()
             return true
@@ -819,12 +1106,15 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     fun esconder() {
         if (painel.visibility != View.VISIBLE || fechando) return
         restaurarBloqueioAposArrasteDaBiblioteca()
-        prepararGravacaoAoSair()
-        if (editandoImagem) abandonarEdicaoNaMemoria()
-        idDoRascunhoAberto = null
-        idRetomavelNaFoto = null
-        soltarSobreposicaoDaGaveta()
-        fecharVisor()
+        // Com o editor na aba, a gaveta é só a biblioteca por cima do navegador: fechar não mexe na edição.
+        if (!editorNaAba) {
+            prepararGravacaoAoSair()
+            if (editandoImagem) abandonarEdicaoNaMemoria()
+            idDoRascunhoAberto = null
+            idRetomavelNaFoto = null
+            soltarSobreposicaoDaGaveta()
+            fecharVisor()
+        }
         soltarObservacaoDosDownloads()
         fechando = true
         gaveta.animate().cancel()
@@ -852,32 +1142,34 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     }
 
     fun atualizar() {
-        marcarAba(botaoVideos, selecionado = secao == SecaoDaGaveta.VIDEOS, principal = true)
-        marcarAba(botaoImagens, selecionado = secao == SecaoDaGaveta.IMAGENS, principal = true)
+        marcarAba(botaoMidia, selecionado = secao == SecaoDaGaveta.MIDIA, principal = true)
         marcarAba(botaoBaixados, selecionado = secao == SecaoDaGaveta.BAIXADOS, principal = true)
         botaoPaginas.visibility = if (bibliotecaDePaginas == null) View.GONE else View.VISIBLE
         marcarAba(botaoPaginas, selecionado = secao == SecaoDaGaveta.PAGINAS, principal = true)
-        val mostraFiltro = secao == SecaoDaGaveta.VIDEOS || secao == SecaoDaGaveta.IMAGENS
+        val mostraFiltro = secao == SecaoDaGaveta.MIDIA
         botaoRecentes.visibility = if (mostraFiltro) View.VISIBLE else View.GONE
         botaoFavoritos.visibility = if (mostraFiltro) View.VISIBLE else View.GONE
         if (mostraFiltro) {
             marcarAba(botaoRecentes, selecionado = !mostrandoFavoritos, principal = false)
             marcarAba(botaoFavoritos, selecionado = mostrandoFavoritos, principal = false)
         }
+        desenharTiposDaMidia(mostraFiltro)
         titulo.setText(
             when (secao) {
-                SecaoDaGaveta.IMAGENS -> R.string.secao_imagens_da_biblioteca
+                SecaoDaGaveta.MIDIA -> R.string.secao_midia_da_biblioteca
                 SecaoDaGaveta.BAIXADOS -> R.string.secao_baixados_da_biblioteca
                 SecaoDaGaveta.PAGINAS -> R.string.secao_paginas_da_biblioteca
-                SecaoDaGaveta.VIDEOS -> R.string.biblioteca_de_videos
             },
         )
-        val naAbaDeImagens = secao == SecaoDaGaveta.IMAGENS
-        grupoDeAcoesDaComposicao.visibility = if (naAbaDeImagens) View.VISIBLE else View.GONE
-        desenharRascunhos(naAbaDeImagens)
+        // Rascunhos e "nova composição" ficam na Mídia (com imagens à vista) até o Estúdio existir.
+        val naAbaDeImagens = secao == SecaoDaGaveta.MIDIA && tipoDaMidia != MidiaMisturadaNaGavetaDaBiblioteca.Tipo.VIDEOS
+        // Com Estúdio (navegador), rascunhos e "nova composição" moram nele; no player nativo seguem na gaveta.
+        val composicaoNaGaveta = naAbaDeImagens && suporteDaAbaDoEditor == null
+        grupoDeAcoesDaComposicao.visibility = if (composicaoNaGaveta) View.VISIBLE else View.GONE
+        desenharRascunhos(composicaoNaGaveta)
         desenharChipsDeOrigem()
         val temCopiaSemBaixar = bibliotecaDeImagens.copiadasSemBaixar().isNotEmpty()
-        botaoBaixarCopiadas.visibility = if (secao == SecaoDaGaveta.IMAGENS && !mostrandoFavoritos && temCopiaSemBaixar) {
+        botaoBaixarCopiadas.visibility = if (naAbaDeImagens && !mostrandoFavoritos && temCopiaSemBaixar) {
             View.VISIBLE
         } else {
             View.GONE
@@ -994,18 +1286,13 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     )
 
     private fun desenharChipsDeOrigem() {
-        val naSecaoDeMidia = secao == SecaoDaGaveta.VIDEOS || secao == SecaoDaGaveta.IMAGENS
-        if (!naSecaoDeMidia) {
+        if (secao != SecaoDaGaveta.MIDIA) {
             faixaDeChipsDeOrigem.visibility = View.GONE
             linhaDeChipsDeOrigem.removeAllViews()
             return
         }
         val contagem = mutableMapOf<String, Int>()
-        val origensDaLista = if (secao == SecaoDaGaveta.VIDEOS) {
-            videosBaseDaSecao().map { it.origem }
-        } else {
-            imagensBaseDaSecao().map { it.origem }
-        }
+        val origensDaLista = MidiaMisturadaNaGavetaDaBiblioteca.origens(videosBaseDaSecao(), imagensBaseDaSecao(), tipoDaMidia)
         origensDaLista.forEach { bruto ->
             val origem = OrigemDaMidiaNaBibliotecaDoNavegador.parse(bruto)
             contagem[origem] = (contagem[origem] ?: 0) + 1
@@ -1024,9 +1311,32 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         }
     }
 
-    private fun chipDeOrigem(rotulo: String, valor: String): Button {
+    private fun desenharTiposDaMidia(mostrar: Boolean) {
+        linhaDeTiposDaMidia.removeAllViews()
+        linhaDeTiposDaMidia.visibility = if (mostrar) View.VISIBLE else View.GONE
+        if (!mostrar) return
+        listOf(
+            MidiaMisturadaNaGavetaDaBiblioteca.Tipo.TUDO to R.string.tipo_tudo_da_midia_da_biblioteca,
+            MidiaMisturadaNaGavetaDaBiblioteca.Tipo.VIDEOS to R.string.tipo_videos_da_midia_da_biblioteca,
+            MidiaMisturadaNaGavetaDaBiblioteca.Tipo.IMAGENS to R.string.tipo_imagens_da_midia_da_biblioteca,
+        ).forEach { (tipo, rotulo) ->
+            linhaDeTiposDaMidia.addView(
+                chip(activity.getString(rotulo), selecionado = tipoDaMidia == tipo) {
+                    tipoDaMidia = tipo
+                    atualizar()
+                },
+            )
+        }
+    }
+
+    private fun chipDeOrigem(rotulo: String, valor: String): Button =
+        chip(rotulo, selecionado = origemFiltroAtual == valor) {
+            origemFiltroAtual = valor
+            atualizar()
+        }
+
+    private fun chip(rotulo: String, selecionado: Boolean, aoToque: () -> Unit): Button {
         val densidade = activity.resources.displayMetrics.density
-        val selecionado = origemFiltroAtual == valor
         val chip = Button(activity)
         chip.text = rotulo
         chip.isAllCaps = false
@@ -1050,10 +1360,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             (32 * densidade).toInt(),
         ).apply { marginEnd = (8 * densidade).toInt() }
-        chip.setOnClickListener {
-            origemFiltroAtual = valor
-            atualizar()
-        }
+        chip.setOnClickListener { aoToque() }
         return chip
     }
 
@@ -1073,16 +1380,32 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     private fun desenharLista() {
         esvaziarLista()
         when (secao) {
-            SecaoDaGaveta.IMAGENS -> {
-                val imagens = FiltroPorOrigemNaBibliotecaDeMidia.filtrarImagens(
+            SecaoDaGaveta.MIDIA -> {
+                val itens = MidiaMisturadaNaGavetaDaBiblioteca.misturar(
+                    videosBaseDaSecao(),
                     imagensBaseDaSecao(),
+                    tipoDaMidia,
                     origemFiltroAtual,
                 )
                 textoVazio.setText(
-                    if (mostrandoFavoritos) R.string.favoritos_de_imagens_vazio else R.string.historico_de_imagens_vazio,
+                    when (tipoDaMidia) {
+                        MidiaMisturadaNaGavetaDaBiblioteca.Tipo.VIDEOS ->
+                            if (mostrandoFavoritos) R.string.favoritos_de_videos_vazio else R.string.historico_de_videos_vazio
+                        MidiaMisturadaNaGavetaDaBiblioteca.Tipo.IMAGENS ->
+                            if (mostrandoFavoritos) R.string.favoritos_de_imagens_vazio else R.string.historico_de_imagens_vazio
+                        MidiaMisturadaNaGavetaDaBiblioteca.Tipo.TUDO ->
+                            if (mostrandoFavoritos) R.string.favoritos_de_midia_vazio else R.string.historico_de_midia_vazio
+                    },
                 )
-                textoVazio.visibility = if (imagens.isEmpty()) View.VISIBLE else View.GONE
-                imagens.forEach { item -> lista.addView(cartaoDeImagem(item)) }
+                textoVazio.visibility = if (itens.isEmpty()) View.VISIBLE else View.GONE
+                itens.forEach { item ->
+                    lista.addView(
+                        when (item) {
+                            is MidiaMisturadaNaGavetaDaBiblioteca.Item.Video -> cartao(item.item)
+                            is MidiaMisturadaNaGavetaDaBiblioteca.Item.Imagem -> cartaoDeImagem(item.item)
+                        },
+                    )
+                }
                 val aberta = imagemAbertaId?.let { bibliotecaDeImagens.buscar(it) }
                 if (imagemAbertaId != null && aberta == null && !editandoImagem) fecharVisor() else if (aberta != null) atualizarBotoesDoVisor(aberta)
             }
@@ -1093,17 +1416,6 @@ class PainelDaGavetaDaBibliotecaDeVideos(
                 textoVazio.setText(R.string.baixados_da_biblioteca_vazios)
                 textoVazio.visibility = if (baixados.isEmpty()) View.VISIBLE else View.GONE
                 baixados.forEach { item -> lista.addView(cartaoDeDownload(item)) }
-            }
-            SecaoDaGaveta.VIDEOS -> {
-                val itens = FiltroPorOrigemNaBibliotecaDeMidia.filtrarVideos(
-                    videosBaseDaSecao(),
-                    origemFiltroAtual,
-                )
-                textoVazio.setText(
-                    if (mostrandoFavoritos) R.string.favoritos_de_videos_vazio else R.string.historico_de_videos_vazio,
-                )
-                textoVazio.visibility = if (itens.isEmpty()) View.VISIBLE else View.GONE
-                itens.forEach { item -> lista.addView(cartao(item)) }
             }
             SecaoDaGaveta.PAGINAS -> {
                 val paginas = bibliotecaDePaginas?.listar().orEmpty()
@@ -1203,7 +1515,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         observacaoDosDownloads = null
     }
 
-    private enum class SecaoDaGaveta { VIDEOS, IMAGENS, BAIXADOS, PAGINAS }
+    private enum class SecaoDaGaveta { MIDIA, BAIXADOS, PAGINAS }
 
     private fun marcarAba(botao: Button, selecionado: Boolean, principal: Boolean) {
         val densidade = activity.resources.displayMetrics.density
@@ -1514,7 +1826,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
                 miniaturasDasImagens[id] = quadro
                 if (imagem.parent != null) {
                     imagem.setImageBitmap(quadro)
-                } else if (estaAberto() && secao == SecaoDaGaveta.IMAGENS && !fechando) {
+                } else if (estaAberto() && secao == SecaoDaGaveta.MIDIA && !fechando) {
                     desenharLista()
                 }
             }
@@ -1781,7 +2093,15 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         }
     }
 
+    /** Ver uma imagem (sem editar) com a edição na aba: a edição vai para os rascunhos e o visor volta à gaveta. */
+    private fun tirarEditorDaAbaParaVerImagem() {
+        if (!editorNaAba) return
+        encerrarEdicaoDaAba()
+        deixarAAbaDoEditor()
+    }
+
     private fun abrirVisor(item: ItemDaBibliotecaDeImagensCapturadas) {
+        tirarEditorDaAbaParaVerImagem()
         idRetomavelNaFoto = null
         val arquivo = gravacaoDeImagens.arquivo(item.nomeDoArquivo) ?: return
         val quadro = BitmapFactory.decodeFile(arquivo.absolutePath) ?: return
@@ -1815,6 +2135,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         mostrarCores()
         marcarMoldura()
         atualizarLinhaSecundaria()
+        posicionarEdicaoConformePreferencia()
     }
 
     private fun abrirComposicaoVazia() {
@@ -1843,6 +2164,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         atualizarListaDeCamadas()
         if (gavetaSobreAImagem) recolherGavetaSobreAImagem()
         atualizar()
+        posicionarEdicaoConformePreferencia()
     }
 
     private fun estacionarEdicaoAtual() {
@@ -1856,6 +2178,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     private fun continuarEdicao(id: String) {
         if (editandoImagem && id == idDoRascunhoAberto) {
             if (gavetaSobreAImagem) recolherGavetaSobreAImagem()
+            posicionarEdicaoConformePreferencia()
             return
         }
         if (editandoImagem) estacionarEdicaoAtual()
@@ -1885,6 +2208,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         visor.visibility = View.VISIBLE
         visor.bringToFront()
         if (gavetaSobreAImagem) recolherGavetaSobreAImagem()
+        posicionarEdicaoConformePreferencia()
     }
 
     private fun abandonarEdicaoNaMemoria() {
@@ -1893,11 +2217,14 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         limparListaDeCamadas()
         editor.soltar()
         dispararGravacaoDoRascunho()
+        if (estudioNaAba) gravadorDeRascunho.execute { activity.runOnUiThread { telaDoEstudio?.atualizar() } }
         editor.visibility = View.GONE
         imagemAmpliada.visibility = View.VISIBLE
         mostrarChromeDeVisita()
         // Único ponto de saída da edição: cancelarEdicao, esconder (se editando) e tratarVolta passam por aqui.
         aoEncerrarEdicaoDeImagem?.invoke()
+        // Na aba: depois do que vier em seguida (trocar de rascunho reabre a edição na hora e a aba fica).
+        if (editorNaAba) visor.post { sairDaAbaSeAEdicaoAcabou() }
     }
 
     private fun mostrarChromeDeEdicao() {
@@ -2116,9 +2443,11 @@ class PainelDaGavetaDaBibliotecaDeVideos(
 
     private fun ligarArrasteDaCamada(linha: View, indiceInicial: Int) {
         var indice = indiceInicial
+        var inicioX = 0f
         var inicioY = 0f
         var moveu = false
         var longoDisparou = false
+        var fantasmaIniciado = false
         val folga = 8f * activity.resources.displayMetrics.density
         val disparoLongo = Runnable {
             if (moveu) return@Runnable
@@ -2130,15 +2459,25 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         linha.setOnTouchListener { vista, evento ->
             when (evento.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    inicioX = evento.rawX
                     inicioY = evento.rawY
                     moveu = false
                     longoDisparou = false
+                    fantasmaIniciado = false
                     arrastandoCamada = true
                     editor.iniciarArrasteDaCamada()
                     vista.postDelayed(disparoLongo, ViewConfiguration.getLongPressTimeout().toLong())
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    // Segurou (vibrou) e saiu arrastando: a camada vira fantasma (chat, MCP, outra aba…).
+                    if (longoDisparou) {
+                        val distancia = kotlin.math.hypot(evento.rawX - inicioX, evento.rawY - inicioY)
+                        if (!fantasmaIniciado && distancia >= folga) {
+                            fantasmaIniciado = iniciarArrasteFantasmaDaCamada(vista.tag as Int)
+                        }
+                        return@setOnTouchListener true
+                    }
                     val dy = evento.rawY - inicioY
                     if (!moveu && abs(dy) < folga) return@setOnTouchListener true
                     if (!moveu) vista.removeCallbacks(disparoLongo)
@@ -2151,7 +2490,8 @@ class PainelDaGavetaDaBibliotecaDeVideos(
                     vista.translationY = 0f
                     if (longoDisparou) {
                         editor.cancelarArrasteDaCamada()
-                        if (evento.actionMasked == MotionEvent.ACTION_UP) mostrarMenuDaCamada(vista)
+                        // Segurou e soltou parado: menu da camada (como antes). Com fantasma, quem solta é a Activity.
+                        if (evento.actionMasked == MotionEvent.ACTION_UP && !fantasmaIniciado) mostrarMenuDaCamada(vista)
                     } else if (moveu && evento.actionMasked == MotionEvent.ACTION_UP) {
                         val altura = vista.height.coerceAtLeast(1)
                         val passos = ((evento.rawY - inicioY) / altura).toInt()
@@ -2177,6 +2517,61 @@ class PainelDaGavetaDaBibliotecaDeVideos(
                 else -> false
             }
         }
+    }
+
+    /**
+     * Camada → PNG (como aparece, recortado ao que tem pixel) num arquivo temporário e arrasto fantasma
+     * igual ao das imagens da biblioteca. false = não deu (sem arrasto nesta tela, camada vazia, memória).
+     */
+    private fun iniciarArrasteFantasmaDaCamada(id: Int): Boolean {
+        val aoIniciar = aoIniciarArrasteDaBiblioteca ?: return false
+        val bitmap = editor.bitmapRecortadoDaCamada(id)
+        if (bitmap == null) {
+            Toast.makeText(activity, R.string.camada_vazia_para_arrastar, Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val arquivo = try {
+            val pasta = File(activity.cacheDir, "arraste-da-camada-do-editor").apply { mkdirs() }
+            // Só o arquivo do arrasto atual fica (o soltar no chat/MCP lê dele).
+            pasta.listFiles()?.forEach { runCatching { it.delete() } }
+            File(pasta, "camada-${System.currentTimeMillis()}.png").also { destino ->
+                destino.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+        } catch (_: Exception) {
+            null
+        }
+        val lado = 256
+        val escala = minOf(1f, lado.toFloat() / maxOf(bitmap.width, bitmap.height))
+        val miniatura = try {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * escala).toInt().coerceAtLeast(1),
+                (bitmap.height * escala).toInt().coerceAtLeast(1),
+                true,
+            )
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+        if (miniatura !== bitmap) bitmap.recycle()
+        if (arquivo == null) {
+            if (miniatura != null && !miniatura.isRecycled) miniatura.recycle()
+            Toast.makeText(activity, R.string.quadro_indisponivel, Toast.LENGTH_SHORT).show()
+            return false
+        }
+        aoIniciar(
+            EstadoDoArrasteDaBiblioteca("image", arquivo.absolutePath, "camada-$id", daCamadaDoEditor = true),
+            miniatura,
+        )
+        return true
+    }
+
+    /** Ponto (tela) sobre o editor à vista: soltar a camada ali é cancelar (não cola na página por trás). */
+    fun pontoSobreOEditorAVista(xNaTela: Float, yNaTela: Float): Boolean {
+        if (!editorAVista() || !visor.isShown) return false
+        val loc = IntArray(2)
+        visor.getLocationOnScreen(loc)
+        return xNaTela >= loc[0] && xNaTela < loc[0] + visor.width &&
+            yNaTela >= loc[1] && yNaTela < loc[1] + visor.height
     }
 
     private fun mostrarMenuDaCamada(linha: View) {
@@ -2241,7 +2636,8 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         inserindoNaComposicao = editandoImagem
         geracaoDaGavetaSobreAImagem += 1
         val geracao = geracaoDaGavetaSobreAImagem
-        secao = SecaoDaGaveta.IMAGENS
+        secao = SecaoDaGaveta.MIDIA
+        tipoDaMidia = MidiaMisturadaNaGavetaDaBiblioteca.Tipo.IMAGENS
         mostrandoFavoritos = false
         atualizar()
         gaveta.animate().cancel()
@@ -2698,6 +3094,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     }
 
     fun mostrarImagemVindaDeFora(origem: Bitmap): String {
+        tirarEditorDaAbaParaVerImagem()
         if (editandoImagem) estacionarEdicaoAtual()
         if (painel.visibility != View.VISIBLE) {
             fechando = false
@@ -2747,6 +3144,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         marcarMoldura()
         atualizarLinhaSecundaria()
         if (gavetaSobreAImagem) recolherGavetaSobreAImagem()
+        posicionarEdicaoConformePreferencia()
     }
 
     fun acrescentarImagemNaUltimaEdicao(origem: Bitmap): EntradaDaImagemNaEdicao {
@@ -3147,6 +3545,17 @@ class PainelDaGavetaDaBibliotecaDeVideos(
             return
         }
         cancelarEdicao()
+        if (editorNaAba) {
+            // Na aba: guarda, copia e a aba fecha (quem usa continua no navegador, sem a gaveta saltar na frente).
+            try {
+                gravacaoDeImagens.copiarItem(activity, bibliotecaDeImagens, gravado.first)
+                Toast.makeText(activity, R.string.imagem_editada_copiada, Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {
+                Toast.makeText(activity, R.string.quadro_indisponivel, Toast.LENGTH_LONG).show()
+            }
+            sairDaAbaSeAEdicaoAcabou()
+            return
+        }
         try {
             val item = gravado.first
             gravacaoDeImagens.copiarItem(activity, bibliotecaDeImagens, item)
@@ -3166,6 +3575,25 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         editor.escolherPincelDoMotor(id)
         chromeEstudio?.sincronizar()
         return true
+    }
+
+    /** X do topo do editor: fecha guardando a edição nos rascunhos (descartar continua em Ações). */
+    private fun confirmarFechamentoDoEditor() {
+        mostrarCaixaDoEditor(
+            titulo = activity.getString(R.string.titulo_da_confirmacao_de_fechar_o_editor_de_imagem),
+            mensagem = activity.getString(R.string.mensagem_da_confirmacao_de_fechar_o_editor_de_imagem),
+            textoInicial = null,
+            textoConfirmar = activity.getString(R.string.fechar_o_editor_de_imagem),
+            corConfirmar = Color.parseColor("#8AB4F8"),
+        ) {
+            if (!editandoImagem) return@mostrarCaixaDoEditor
+            if (editorNaAba) {
+                encerrarEdicaoDaAba()
+                deixarAAbaDoEditor()
+            } else {
+                voltarAoNavegador()
+            }
+        }
     }
 
     private fun confirmarDescarteDaEdicao() {

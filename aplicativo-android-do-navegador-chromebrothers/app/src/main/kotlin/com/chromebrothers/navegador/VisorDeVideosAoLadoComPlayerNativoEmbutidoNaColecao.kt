@@ -53,6 +53,8 @@ class VisorDeVideosAoLadoComPlayerNativoEmbutidoNaColecao(
     private val host: FrameLayout,
     private val preferencias: PreferenciasVisuaisEDeNavegacaoDoChromebrothers,
     private val aoCapturarQuadro: (png: ByteArray, salvarNaGaleria: Boolean) -> Unit,
+    /** Quadro na tela → editor de imagem (a Activity decide: tela cheia ou aba Editor). */
+    private val aoEditarQuadro: (png: ByteArray) -> Unit = {},
     private val estaFavorito: (uri: String) -> Boolean,
     private val alternarFavorito: (uri: String) -> Unit,
     private val aoMudarVideo: (uri: String) -> Unit,
@@ -277,6 +279,12 @@ class VisorDeVideosAoLadoComPlayerNativoEmbutidoNaColecao(
         conteudo.findViewById<ImageButton>(R.id.botao_salvar_quadro_do_player_embutido_da_colecao).setOnClickListener {
             playerView.showController()
             capturarQuadro(salvarNaGaleria = true)
+        }
+        conteudo.findViewById<ImageButton>(R.id.botao_editar_quadro_do_player_embutido_da_colecao).setOnClickListener {
+            // Pausa já: o quadro levado ao editor é o que está na tela.
+            player?.pause()
+            val png = pngDoQuadro() ?: return@setOnClickListener
+            aoEditarQuadro(png)
         }
         conteudo.findViewById<ImageButton>(R.id.botao_copiar_quadro_do_player_embutido_da_colecao).setOnClickListener {
             playerView.showController()
@@ -769,15 +777,21 @@ class VisorDeVideosAoLadoComPlayerNativoEmbutidoNaColecao(
     }
 
     private fun capturarQuadro(salvarNaGaleria: Boolean) {
+        val png = pngDoQuadro() ?: return
+        aoCapturarQuadro(png, salvarNaGaleria)
+    }
+
+    /** PNG do quadro na tela; null (com aviso) se a textura não deu. */
+    private fun pngDoQuadro(): ByteArray? {
         val quadro = visor?.let { primeiraTextura(it) }?.bitmap
         if (quadro == null) {
             Toast.makeText(activity, R.string.quadro_indisponivel, Toast.LENGTH_LONG).show()
-            return
+            return null
         }
         val saida = ByteArrayOutputStream()
         quadro.compress(Bitmap.CompressFormat.PNG, 100, saida)
         quadro.recycle()
-        aoCapturarQuadro(saida.toByteArray(), salvarNaGaleria)
+        return saida.toByteArray()
     }
 
     private fun primeiraTextura(view: View): TextureView? {

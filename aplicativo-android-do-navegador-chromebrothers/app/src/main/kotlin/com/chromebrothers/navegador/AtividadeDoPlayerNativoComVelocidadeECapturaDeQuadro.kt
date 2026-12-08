@@ -217,6 +217,9 @@ class AtividadeDoPlayerNativoComVelocidadeECapturaDeQuadro : AppCompatActivity()
             manterMenuDoPlayerVisivel()
             capturarQuadro(visor, salvarNaGaleria = false)
         }
+        findViewById<ImageButton>(R.id.botao_editar_quadro_do_player_nativo).setOnClickListener {
+            editarQuadro(visor)
+        }
         findViewById<ImageButton>(R.id.botao_favoritar_o_video_da_biblioteca).setOnClickListener {
             manterMenuDoPlayerVisivel()
             alternarFavorito()
@@ -508,6 +511,23 @@ class AtividadeDoPlayerNativoComVelocidadeECapturaDeQuadro : AppCompatActivity()
                 Toast.makeText(this, R.string.quadro_copiado, Toast.LENGTH_LONG).show()
             }
         } catch (_: Exception) {
+            Toast.makeText(this, R.string.quadro_indisponivel, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Quadro na tela → editor de imagem (a gaveta desta tela; aqui o editor abre sempre em tela cheia). */
+    private fun editarQuadro(visor: PlayerView) {
+        player?.pause()
+        val quadro = primeiraTextura(visor)?.bitmap
+        if (quadro == null) {
+            Toast.makeText(this, R.string.quadro_indisponivel, Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            if (!painelDaBibliotecaDeVideos.estaAberto()) painelDaBibliotecaDeVideos.mostrar()
+            painelDaBibliotecaDeVideos.editarImagemVindaDaPagina(quadro)
+        } catch (_: Exception) {
+            if (!quadro.isRecycled) quadro.recycle()
             Toast.makeText(this, R.string.quadro_indisponivel, Toast.LENGTH_LONG).show()
         }
     }

@@ -2094,6 +2094,10 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             }
         })
         painelDaBibliotecaDeVideos.aoMudarEdicaoDeImagem = { aplicarModoImersivo() }
+        // Editor de imagem numa aba do navegador (restaurado) ou em tela cheia (maximizado).
+        painelDaBibliotecaDeVideos.ligarAbaDoEditor(findViewById(R.id.area_visivel_das_paginas))
+        painelDaBibliotecaDeVideos.aoEntrarNaAbaDoEditor = { garantirAbaDoEditor() }
+        painelDaBibliotecaDeVideos.aoSairDaAbaDoEditor = { idDaAbaDoEditor?.let { fecharAba(it) } }
         aplicarModoImersivo()
         findViewById<ImageButton>(R.id.botao_fechar_janela_de_login).setOnClickListener {
             fecharJanelaDeLogin()
@@ -2278,7 +2282,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     private fun aplicarModoImersivo() {
         val esconder = com.chromebrothers.navegador.regras.ModoImersivoDaJanelaDoNavegador.deveEsconderAsBarras(
             ligadoNoMenu = preferencias.modoImersivo,
-            editorDeImagemAberto = editorDeImagemAberto(),
+            // Editor à vista (maximizado ou na aba Editor ativa): barras do sistema somem; em outra aba voltam.
+            editorDeImagemAberto = ::painelDaBibliotecaDeVideos.isInitialized &&
+                painelDaBibliotecaDeVideos.editorAVista(),
             siteEmTelaCheia = siteEmTelaCheia,
             playerDaPaginaAberto = playerDaPaginaAberto(),
         )
@@ -2686,12 +2692,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         manipuladorDasAbasSalvas.removeCallbacks(gravarAbasDepois)
         if (!::gravacaoDasAbas.isInitialized || !preferencias.restaurarAbasAoAbrir) return
         // A aba Visor não é gravada: só faz sentido com uma mídia aberta.
-        val (idsParaGravar, ativa) = com.chromebrothers.navegador.regras.AbaDoVisorDeMidiaDoNavegador.paraGravar(
+        val especiais = buildMap {
+            idDaAbaDoVisor?.let { put(it, idDaAbaDeOndeVeioOVisor) }
+            idDaAbaDoEditor?.let { put(it, idDaAbaDeOndeVeioOEditor) }
+        }
+        val (idsParaGravar, ativa) = com.chromebrothers.navegador.regras.AbaDoEditorDeImagemNoNavegador.paraGravar(
             // Abas anônimas não voltam quando o app reabre.
             ids = gestao.listar().map { it.id }.filterNot { ehAbaAnonima(it) },
             idAtiva = gestao.idDaAbaAtiva,
-            idDoVisor = idDaAbaDoVisor,
-            idDeOndeVeio = idDaAbaDeOndeVeioOVisor,
+            deOndeVeioCadaEspecial = especiais,
         )
         val lista = gestao.listar().filter { it.id in idsParaGravar }
         if (lista.isEmpty()) {
@@ -2836,6 +2845,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             val idTecladoNesteSite = View.generateViewId()
             val idExtensoes = View.generateViewId()
             val idBiblioteca = View.generateViewId()
+            val idEstudio = View.generateViewId()
             val idChat = View.generateViewId()
             fun incluir(controle: ControleDaBarraDoNavegador, id: Int, titulo: Int) {
                 if (DisposicaoDaBarraDoNavegadorPorLarguraDaTela.vaiParaOMenuOverflow(controle, modo)) {
@@ -2914,6 +2924,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 idBiblioteca,
                 R.string.abrir_biblioteca_de_videos,
             )
+            menu.add(0, idEstudio, 0, R.string.abrir_estudio)
             menu.add(0, idTecladoNesteSite, 0, R.string.teclado_neste_site_do_navegador)
             val idPermissoesDoSite = View.generateViewId()
             if (paginaAtualPermiteFixarAtalho()) {
@@ -2976,6 +2987,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     )
                     idExtensoes -> painelDeExtensoes.mostrarLista()
                     idBiblioteca -> painelDaBibliotecaDeVideos.mostrar()
+                    idEstudio -> painelDaBibliotecaDeVideos.abrirEstudio()
                     idTecladoNesteSite -> mostrarEscolhaDoTecladoNesteSite()
                     idConfiguracoes -> abrirTelaDeConfiguracoes()
                     idChat -> painelDoChat.alternar()
@@ -3244,8 +3256,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             false,
         )
 
+    /**
+     * Onde os componentes abrem (chat ou flutuando) e se entram junto com o chat: só o editor em
+     * tela cheia força flutuar. Na aba Editor o chat fica ao lado, e eles entram nele normalmente.
+     */
+    private fun editorDeImagemEmTelaCheia(): Boolean =
+        ::painelDaBibliotecaDeVideos.isInitialized && painelDaBibliotecaDeVideos.estaEditandoMaximizado()
+
     private fun editorDeImagemAberto(): Boolean =
-        ::painelDaBibliotecaDeVideos.isInitialized && painelDaBibliotecaDeVideos.estaEditandoImagem()
+        ::painelDaBibliotecaDeVideos.isInitialized && painelDaBibliotecaDeVideos.editorAVista()
 
     private fun ondeEstaOComponente(id: String): AberturaPadraoDoComponenteDaColecaoNoChatOuFlutuando.Onde {
         val janela = painelDaColecao.janelaDaOrigem(id)
@@ -3259,7 +3278,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
 
     private fun abrirComponentesQueEntramJuntoComOChat() {
         if (!::bibliotecaDeComponentesDaColecao.isInitialized || !::painelDaColecao.isInitialized) return
-        val editorAberto = editorDeImagemAberto()
+        val editorAberto = editorDeImagemEmTelaCheia()
         bibliotecaDeComponentesDaColecao.listar()
             .filter {
                 AberturaPadraoDoComponenteDaColecaoNoChatOuFlutuando.deveAbrirJuntoComOChat(
@@ -3280,7 +3299,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     ): String {
         val existente = painelDaColecao.janelaDaOrigem(item.id)
         val onde = ondeEstaOComponente(item.id)
-        val editorAberto = editorDeImagemAberto()
+        val editorAberto = editorDeImagemEmTelaCheia()
         val temAbas = ::controladorDasAbasAncoradasNaGaveta.isInitialized
         val acao = AberturaPadraoDoComponenteDaColecaoNoChatOuFlutuando.decidir(aberturaPadraoDoComponente(item.id), editorAberto, onde)
         return when (acao) {
@@ -3741,6 +3760,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             encerrarVideo(id)
             // Qualquer outro caminho (página inicial, atalho, link de fora): a aba Visor vira aba comum.
             converterAbaDoVisorEmAbaComumSePreciso(id, url)
+            converterAbaDoEditorEmAbaComumSePreciso(id, url)
             if (!EnderecoDaPaginaInicialDoNavegadorChromebrothers.eh(url)) {
                 vista.publicarScriptEmTodosOsQuadros(
                     ScriptInjetadoParaDetectarVideoHtmlNaPagina.texto(preferencias.capturarMidiaParaDownload),
@@ -3788,7 +3808,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         vista.aoTitulo = titulo@{ title ->
             // A aba Visor mantém o nome "Visor" (a página dela é vazia).
-            if (id == idDaAbaDoVisor) return@titulo
+            if (id == idDaAbaDoVisor || id == idDaAbaDoEditor) return@titulo
             val texto = when {
                 title.isNullOrBlank() || EnderecoDaPaginaInicialDoNavegadorChromebrothers.eh(title) -> getString(R.string.nova_aba)
                 else -> title
@@ -3966,6 +3986,44 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val noVisor = idDaAbaDoVisor == null || id == idDaAbaDoVisor
         visorExternoDaGavetaCriado?.ocultarPorTrocaDeAba(!noVisor)
         visorDeVideosAoLadoCriado?.ocultarPorTrocaDeAba(!noVisor)
+        if (::painelDaBibliotecaDeVideos.isInitialized) {
+            painelDaBibliotecaDeVideos.ocultarEditorPorTrocaDeAba(id != idDaAbaDoEditor)
+        }
+        aplicarModoImersivo()
+    }
+
+    // ---- Aba "Editor": o editor de imagem restaurado mora na área da página, numa aba própria ----
+
+    private var idDaAbaDoEditor: Long? = null
+    private var idDaAbaDeOndeVeioOEditor: Long? = null
+
+    /** O editor acabou de entrar na área da página: ativa a aba Editor (cria se não existe). */
+    private fun garantirAbaDoEditor() {
+        val regra = com.chromebrothers.navegador.regras.AbaDoEditorDeImagemNoNavegador
+        val existente = idDaAbaDoEditor?.takeIf { id -> gestao.listar().any { it.id == id } }
+        idDaAbaDeOndeVeioOEditor = regra.deOndeVeio(gestao.idDaAbaAtiva, existente, idDaAbaDeOndeVeioOEditor)
+        if (existente == null) {
+            val aba = gestao.criarAba(endereco = regra.ENDERECO, titulo = regra.TITULO)
+            idDaAbaDoEditor = aba.id
+            criarPagina(aba.id, aba.endereco)
+            mostrarAba(aba.id)
+        } else if (gestao.idDaAbaAtiva != existente) {
+            mostrarAba(existente)
+        } else {
+            sincronizarVisoresComAAbaAtiva(existente)
+        }
+    }
+
+    /** Endereço de verdade na aba Editor: a edição vai para os rascunhos e a aba vira comum. */
+    private fun converterAbaDoEditorEmAbaComumSePreciso(id: Long, url: String?) {
+        if (id != idDaAbaDoEditor) return
+        if (!com.chromebrothers.navegador.regras.AbaDoEditorDeImagemNoNavegador.navegacaoTiraDoEditor(url)) return
+        idDaAbaDoEditor = null
+        idDaAbaDeOndeVeioOEditor = null
+        painelDaBibliotecaDeVideos.encerrarEdicaoDaAba()
+        painelDaBibliotecaDeVideos.fecharEstudioDaAba()
+        gestao.atualizar(id, titulo = getString(R.string.nova_aba))
+        desenharAbas()
     }
 
     /**
@@ -4096,6 +4154,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             favicon?.alpha = opacidadeDoIconeDaAba(estaAtiva)
             if (aba.id == idDaAbaDoVisor) {
                 favicon?.setImageResource(android.R.drawable.ic_menu_gallery)
+                favicon?.imageTintList = ColorStateList.valueOf(paleta.icone)
+            } else if (aba.id == idDaAbaDoEditor) {
+                favicon?.setImageResource(R.drawable.icone_de_editar_imagem_da_biblioteca)
                 favicon?.imageTintList = ColorStateList.valueOf(paleta.icone)
             } else if (ehAbaAnonima(aba.id)) {
                 // Sem ícone do site: nem buscar nem guardar nada do que se abre na aba anônima.
@@ -4645,6 +4706,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 },
             )
 
+            add(ItemDasConfiguracoes.Secao("Editor de imagem"))
+            add(
+                ItemDasConfiguracoes.Interruptor(
+                    getString(R.string.abrir_o_editor_de_imagem_maximizado),
+                    "Desmarcado, o editor abre numa aba do navegador. Os botões maximizar e restaurar trocam a qualquer hora.",
+                    { preferencias.abrirEditorDeImagemMaximizado },
+                ) { preferencias.abrirEditorDeImagemMaximizado = !preferencias.abrirEditorDeImagemMaximizado },
+            )
+
             add(ItemDasConfiguracoes.Secao("Privacidade"))
             add(ItemDasConfiguracoes.Acao("Histórico", { "Ver, buscar e apagar" }) { abrirTelaDoHistorico() })
 
@@ -4748,6 +4818,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 painelDaColecao.limparDestaqueDeCartaDoVisualizadorNasJanelas()
             }
             visorDeVideosAoLadoCriado?.let { if (it.estaAberto() && !it.estaFlutuante()) it.fechar() }
+        }
+        if (id == idDaAbaDoEditor) {
+            // Fechar a aba guarda a edição nos rascunhos (como o Voltar) e volta para a aba de onde veio.
+            voltarPara = com.chromebrothers.navegador.regras.AbaDoEditorDeImagemNoNavegador
+                .abaParaVoltar(idDaAbaDeOndeVeioOEditor, id, gestao.listar().map { it.id })
+            idDaAbaDoEditor = null
+            idDaAbaDeOndeVeioOEditor = null
+            painelDaBibliotecaDeVideos.encerrarEdicaoDaAba()
+            painelDaBibliotecaDeVideos.fecharEstudioDaAba()
         }
         if (idDaAbaNoPlayerDaPagina == id) fecharPainelDoPlayerDaPagina()
         if (idDaAbaDoSeletorDeArquivoDaPagina == id) cancelarSeletorDeArquivoDaPagina()
@@ -5100,6 +5179,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         encerrarVideo(id)
         // Endereço digitado na aba Visor: ela vira aba comum já, antes de a página carregar.
         converterAbaDoVisorEmAbaComumSePreciso(id, endereco)
+        converterAbaDoEditorEmAbaComumSePreciso(id, endereco)
         carregarEnderecoNaPagina(paginaDoDestino, endereco)
     }
 
@@ -5866,7 +5946,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val paraDesfazer = mutableListOf<Pair<Int, AbaSalvaDoNavegador>>()
         var anonimas = 0
         todas.forEachIndexed { indice, aba ->
-            if (aba.id !in fechando || aba.id == idDaAbaDoVisor) return@forEachIndexed
+            if (aba.id !in fechando || aba.id == idDaAbaDoVisor || aba.id == idDaAbaDoEditor) return@forEachIndexed
             if (ehAbaAnonima(aba.id)) {
                 anonimas++
                 return@forEachIndexed
@@ -6023,18 +6103,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
      * arredondados). No tema escuro a ativa e a faixa têm tons quase iguais e a aba se perdia.
      */
     private fun fundoDaAbaAtiva(paleta: PaletaDaInterfaceDoNavegadorChromebrothers): android.graphics.drawable.Drawable {
-        val densidade = resources.displayMetrics.density
-        val espessura = (3f * densidade).toInt().coerceAtLeast(2)
-        val recuo = (12f * densidade).toInt()
-        val linha = GradientDrawable().apply {
-            setColor(paleta.destaque)
-            cornerRadius = espessura / 2f
-        }
-        return android.graphics.drawable.LayerDrawable(arrayOf(fundoDaAba(paleta.fundoDaBarra), linha)).apply {
-            setLayerInset(1, recuo, 0, recuo, 0)
-            setLayerHeight(1, espessura)
-            setLayerGravity(1, android.view.Gravity.TOP or android.view.Gravity.FILL_HORIZONTAL)
-        }
+        // Contorno azul na aba inteira (acompanha os cantos arredondados), não só o traço de cima.
+        val espessura = (2f * resources.displayMetrics.density).toInt().coerceAtLeast(2)
+        return fundoDaAba(paleta.fundoDaBarra).apply { setStroke(espessura, paleta.destaque) }
     }
 
     private fun pesoDoTituloDaAba(ativa: Boolean): android.graphics.Typeface =
@@ -6056,6 +6127,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         // Aba Visor (página vazia): barra limpa em vez de "about:blank".
         if (idDaAbaDoVisor != null && gestao.idDaAbaAtiva == idDaAbaDoVisor &&
             url == com.chromebrothers.navegador.regras.AbaDoVisorDeMidiaDoNavegador.ENDERECO
+        ) {
+            return ""
+        }
+        if (idDaAbaDoEditor != null && gestao.idDaAbaAtiva == idDaAbaDoEditor &&
+            url == com.chromebrothers.navegador.regras.AbaDoEditorDeImagemNoNavegador.ENDERECO
         ) {
             return ""
         }
@@ -6162,7 +6238,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val paleta = paletaAtual()
         if (::faixaDeAbas.isInitialized && faixaDeAbas.childCount == abas.size) {
             abas.forEachIndexed { i, aba ->
-                if (aba.id == idDaAbaDoVisor || ehAbaAnonima(aba.id)) return@forEachIndexed
+                if (aba.id == idDaAbaDoVisor || aba.id == idDaAbaDoEditor || ehAbaAnonima(aba.id)) return@forEachIndexed
                 aplicarFaviconDaAba(
                     faixaDeAbas.getChildAt(i)?.findViewById(R.id.favicon_da_aba_do_navegador),
                     aba.endereco,
@@ -7660,7 +7736,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         findViewById<ImageButton>(R.id.botao_salvar_quadro_do_player_da_pagina).setOnClickListener {
             mostrarControlesDoPlayerPorUmInstante()
-            capturarQuadroDoPlayerDaPagina(salvarNaGaleria = true)
+            capturarQuadroDoPlayerDaPagina(DestinoDoQuadroDoPlayer.GALERIA)
         }
         findViewById<ImageButton>(R.id.botao_baixar_midia_do_player_da_pagina).apply {
             // Igual aos outros botões de download: toque = Galeria; segurar = lista (Downloads).
@@ -7687,7 +7763,12 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         findViewById<ImageButton>(R.id.botao_copiar_quadro_do_player_da_pagina).setOnClickListener {
             mostrarControlesDoPlayerPorUmInstante()
-            capturarQuadroDoPlayerDaPagina(salvarNaGaleria = false)
+            capturarQuadroDoPlayerDaPagina(DestinoDoQuadroDoPlayer.COPIAR)
+        }
+        findViewById<ImageButton>(R.id.botao_editar_quadro_do_player_da_pagina).setOnClickListener {
+            // Pausa já: o quadro levado ao editor é o que está na tela.
+            if (!videoDoPlayerEstaPausado) definirReproducaoDoPlayer(tocar = false)
+            capturarQuadroDoPlayerDaPagina(DestinoDoQuadroDoPlayer.EDITOR)
         }
         findViewById<ImageButton>(R.id.botao_configurar_incremento_do_player_da_pagina).setOnClickListener {
             listaDeIncrementosDoPlayerDaPagina.visibility =
@@ -7921,11 +8002,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
     }
 
-    private fun capturarQuadroDoPlayerDaPagina(salvarNaGaleria: Boolean) {
+    private fun capturarQuadroDoPlayerDaPagina(destino: DestinoDoQuadroDoPlayer) {
         val idVideo = idDoVideoNoPlayerDaPagina
         val pagina = idDaAbaNoPlayerDaPagina?.let { paginas[it] }
         if (idVideo == null || pagina == null) {
-            copiarPixelsVisiveisDoPlayer(salvarNaGaleria)
+            copiarPixelsVisiveisDoPlayer(destino)
             return
         }
         val idCitado = JSONObject.quote(idVideo)
@@ -7934,14 +8015,14 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         ) { bruto ->
             val png = pngDoDataUrl(textoDoJavascript(bruto))
             if (png != null) {
-                entregarQuadro(png, salvarNaGaleria)
+                entregarQuadro(png, destino)
             } else if (
                 primeiraSuperficie(superficieDoPlayerDaPagina) != null ||
                 primeiraTextura(superficieDoPlayerDaPagina) != null
             ) {
-                copiarSuperficieDireta(salvarNaGaleria)
+                copiarSuperficieDireta(destino)
             } else {
-                copiarPixelsVisiveisDoPlayer(salvarNaGaleria)
+                copiarPixelsVisiveisDoPlayer(destino)
             }
         }
     }
@@ -8016,7 +8097,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
     }
 
-    private fun copiarPixelsVisiveisDoPlayer(salvarNaGaleria: Boolean) {
+    private fun copiarPixelsVisiveisDoPlayer(destino: DestinoDoQuadroDoPlayer) {
         val vista = superficieDoPlayerDaPagina
         if (vista.width <= 0 || vista.height <= 0 || painelDoPlayerDaPagina.childCount < 3) {
             avisar(R.string.quadro_indisponivel)
@@ -8046,7 +8127,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     val saida = ByteArrayOutputStream()
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, saida)
                     bitmap.recycle()
-                    entregarQuadro(saida.toByteArray(), salvarNaGaleria)
+                    entregarQuadro(saida.toByteArray(), destino)
                 } else {
                     bitmap.recycle()
                     avisar(R.string.quadro_indisponivel)
@@ -8058,19 +8139,19 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
     }
 
-    private fun copiarSuperficieDireta(salvarNaGaleria: Boolean) {
+    private fun copiarSuperficieDireta(destino: DestinoDoQuadroDoPlayer) {
         val textura = primeiraTextura(superficieDoPlayerDaPagina)
         val quadroDaTextura = textura?.bitmap
         if (quadroDaTextura != null) {
             val saida = ByteArrayOutputStream()
             quadroDaTextura.compress(Bitmap.CompressFormat.PNG, 100, saida)
             quadroDaTextura.recycle()
-            entregarQuadro(saida.toByteArray(), salvarNaGaleria)
+            entregarQuadro(saida.toByteArray(), destino)
             return
         }
         val superficie = primeiraSuperficie(superficieDoPlayerDaPagina)
         if (superficie == null || superficie.width <= 0 || superficie.height <= 0) {
-            copiarPixelsVisiveisDoPlayer(salvarNaGaleria)
+            copiarPixelsVisiveisDoPlayer(destino)
             return
         }
         val bitmap = Bitmap.createBitmap(superficie.width, superficie.height, Bitmap.Config.ARGB_8888)
@@ -8080,21 +8161,29 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     val saida = ByteArrayOutputStream()
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, saida)
                     bitmap.recycle()
-                    entregarQuadro(saida.toByteArray(), salvarNaGaleria)
+                    entregarQuadro(saida.toByteArray(), destino)
                 } else {
                     bitmap.recycle()
-                    copiarPixelsVisiveisDoPlayer(salvarNaGaleria)
+                    copiarPixelsVisiveisDoPlayer(destino)
                 }
             }, Handler(Looper.getMainLooper()))
         } catch (_: Exception) {
             bitmap.recycle()
-            copiarPixelsVisiveisDoPlayer(salvarNaGaleria)
+            copiarPixelsVisiveisDoPlayer(destino)
         }
     }
 
-    private fun entregarQuadro(png: ByteArray, salvarNaGaleria: Boolean) {
+    /** Para onde vai o quadro capturado do player (salvar, copiar ou editar). */
+    private enum class DestinoDoQuadroDoPlayer { GALERIA, COPIAR, EDITOR }
+
+    private fun entregarQuadro(png: ByteArray, destino: DestinoDoQuadroDoPlayer) {
+        if (destino == DestinoDoQuadroDoPlayer.EDITOR) {
+            // Mesmo caminho do "Editar" na imagem da página (respeita o abrir maximizado ou na aba).
+            abrirImagemDaPaginaNoEditor(png, DestinoDaImagemDaPagina.EDITAR)
+            return
+        }
         try {
-            if (salvarNaGaleria) {
+            if (destino == DestinoDoQuadroDoPlayer.GALERIA) {
                 val publicada = GravadorDeQuadroDeVideoNaGaleriaEAreaDeTransferencia.salvarNaGaleria(this, png)
                 val item = registrarQuadroCapturado(png, naGaleria = true)
                 if (item != null) {
@@ -8452,7 +8541,10 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             activity = this,
             host = findViewById(R.id.area_visivel_das_paginas),
             preferencias = preferencias,
-            aoCapturarQuadro = { png, salvarNaGaleria -> entregarQuadro(png, salvarNaGaleria) },
+            aoCapturarQuadro = { png, salvarNaGaleria ->
+                entregarQuadro(png, if (salvarNaGaleria) DestinoDoQuadroDoPlayer.GALERIA else DestinoDoQuadroDoPlayer.COPIAR)
+            },
+            aoEditarQuadro = { png -> entregarQuadro(png, DestinoDoQuadroDoPlayer.EDITOR) },
             estaFavorito = { uri -> itemDaBibliotecaDoVideoGerado(uri)?.favorito == true },
             alternarFavorito = { uri ->
                 itemDaBibliotecaDoVideoGerado(uri)?.let { item ->
@@ -8817,7 +8909,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     fun iniciarArrasteVisualDaBiblioteca(estado: EstadoDoArrasteDaBiblioteca, bitmap: Bitmap?) {
         geracaoDaRestauracaoAposColarDaBiblioteca++
         encerrarFantasmaDaBiblioteca()
-        if (::painelDaBibliotecaDeVideos.isInitialized) {
+        // A camada do editor sai do próprio editor: encolher a gaveta espremeria o editor maximizado.
+        if (::painelDaBibliotecaDeVideos.isInitialized && !estado.daCamadaDoEditor) {
             painelDaBibliotecaDeVideos.liberarPaginaSobArrasteDaBiblioteca()
         }
         val densidade = resources.displayMetrics.density
@@ -8894,11 +8987,18 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         atualizarCorDoMaisDoFantasmaDaBiblioteca(xNaTela, yNaTela)
     }
 
+    /** Camada do editor pairando/solta sobre o próprio editor: não é destino (soltar ali cancela). */
+    private fun camadaDoEditorSobreOEditor(xNaTela: Float, yNaTela: Float): Boolean =
+        estadoDoArrasteDaBibliotecaAtivo?.daCamadaDoEditor == true &&
+            ::painelDaBibliotecaDeVideos.isInitialized &&
+            painelDaBibliotecaDeVideos.pontoSobreOEditorAVista(xNaTela, yNaTela)
+
     fun soltarArrasteVisualDaBiblioteca(xNaTela: Float, yNaTela: Float) {
         val estado = estadoDoArrasteDaBibliotecaAtivo
         // Congela o verde antes do encerrar zerar o estado — é o sinal de que soltar deve colar.
-        val verdeIndicavaColar = editavelProximoNaPaginaNoArrasteDaBiblioteca
-        val coords = coordenadasLocaisNaPaginaAtiva(xNaTela, yNaTela)
+        val sobreOEditor = camadaDoEditorSobreOEditor(xNaTela, yNaTela)
+        val verdeIndicavaColar = editavelProximoNaPaginaNoArrasteDaBiblioteca && !sobreOEditor
+        val coords = if (sobreOEditor) null else coordenadasLocaisNaPaginaAtiva(xNaTela, yNaTela)
         var adiarRestaurarParaColar = false
         try {
             if (estado != null && soltouSobreOChat(xNaTela, yNaTela)) {
@@ -9032,7 +9132,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
 
     private fun sondarEditavelProximoNaPaginaParaArrasteDaBiblioteca(xNaTela: Float, yNaTela: Float) {
         if (fantasmaDoArrasteDaBiblioteca == null) return
-        val ponto = coordenadasLocaisNaPaginaAtiva(xNaTela, yNaTela)
+        val ponto = if (camadaDoEditorSobreOEditor(xNaTela, yNaTela)) null else coordenadasLocaisNaPaginaAtiva(xNaTela, yNaTela)
         if (ponto == null) {
             if (editavelProximoNaPaginaNoArrasteDaBiblioteca) {
                 editavelProximoNaPaginaNoArrasteDaBiblioteca = false

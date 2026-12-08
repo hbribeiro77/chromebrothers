@@ -82,6 +82,13 @@ class ChromeDeEstudioDoEditorDeImagem(
         fun espessuraMudou()
         fun definirFormaDaSelecao(forma: FormaDaSelecaoSobreAImagem)
         fun cancelarSelecao()
+        /** Há área da página para o editor morar numa aba (no player nativo não há). */
+        fun podeAlternarMaximizado(): Boolean = false
+        /** Tela cheia (true) ou aba "Editor" dentro do navegador (false). */
+        fun estaMaximizado(): Boolean = true
+        fun alternarMaximizado() {}
+        /** X do topo (como o fechar do player): pede confirmação e fecha guardando o rascunho. */
+        fun fecharEditor() {}
     }
 
     private val d = activity.resources.displayMetrics.density
@@ -129,6 +136,16 @@ class ChromeDeEstudioDoEditorDeImagem(
         // Ícone do Chromebrothers com as cores dele; a frente do ícone adaptativo tem margem grande, então menos espaço interno.
         imageTintList = null
         setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
+    }
+    /**
+     * Fim da barra do topo, como no player de vídeo: maximizar/restaurar e fechar, com os mesmos ícones.
+     * Maximizar = aba → tela cheia; restaurar = tela cheia → aba "Editor" no navegador.
+     */
+    private val botaoMaximizar = icone(R.drawable.icone_de_abrir_em_tela_cheia_do_player_embutido_da_colecao, R.string.maximizar_o_editor_de_imagem) {
+        fecharPaineis(); hospede.alternarMaximizado()
+    }
+    private val botaoFechar = icone(R.drawable.icone_de_fechar_o_player_de_video, R.string.fechar_o_editor_de_imagem) {
+        fecharPaineis(); hospede.fecharEditor()
     }
     private val botaoSelecao = icone(R.drawable.icone_estudio_selecao, R.string.estudio_selecao) {
         fecharPaineis()
@@ -321,6 +338,9 @@ class ChromeDeEstudioDoEditorDeImagem(
         barraDoTopo.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
         listOf(botaoPincel, botaoBorracha, botaoTexto, botaoCamadas).forEach { barraDoTopo.addView(it) }
         barraDoTopo.addView(botaoCor, LinearLayout.LayoutParams(dp(44f), dp(44f)).apply { marginStart = dp(4f) })
+        barraDoTopo.addView(divisoria())
+        barraDoTopo.addView(botaoMaximizar)
+        barraDoTopo.addView(botaoFechar)
     }
 
     // ---------- Ciclo de vida ----------
@@ -404,9 +424,26 @@ class ChromeDeEstudioDoEditorDeImagem(
         barraLateral.layoutParams = parametrosDaBarraLateral()
     }
 
+    /** Na aba o navegador já está à vista: sai o atalho "voltar ao navegador" e o botão vira "maximizar". */
+    fun sincronizarModoDaJanela() {
+        if (!montado) return
+        val pode = hospede.podeAlternarMaximizado()
+        val maximizado = hospede.estaMaximizado()
+        botaoNavegador.visibility = if (maximizado) View.VISIBLE else View.GONE
+        botaoMaximizar.visibility = if (pode) View.VISIBLE else View.GONE
+        botaoMaximizar.setImageResource(
+            if (maximizado) R.drawable.icone_de_restaurar_o_editor_de_imagem else R.drawable.icone_de_abrir_em_tela_cheia_do_player_embutido_da_colecao,
+        )
+        botaoMaximizar.contentDescription = activity.getString(
+            if (maximizado) R.string.restaurar_o_editor_de_imagem else R.string.maximizar_o_editor_de_imagem,
+        )
+        botaoMaximizar.tooltipText = botaoMaximizar.contentDescription
+    }
+
     /** Reflete o estado do editor (ferramenta, cor, tamanho, opacidade, seleção). */
     fun sincronizar() {
         if (!montado) return
+        sincronizarModoDaJanela()
         val ferramenta = editor.ferramentaAtual()
         val texto = hospede.textoAtivo()
         marcar(botaoPincel, pincelAtivo())

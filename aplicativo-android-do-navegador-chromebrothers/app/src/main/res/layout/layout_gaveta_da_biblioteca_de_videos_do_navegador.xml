@@ -58,6 +58,18 @@
                 android:textSize="22sp" />
 
             <ImageButton
+                android:id="@+id/botao_estudio_da_gaveta_da_biblioteca"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginEnd="4dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/abrir_estudio"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/icone_de_editar_imagem_da_biblioteca"
+                android:visibility="gone" />
+
+            <ImageButton
                 android:id="@+id/botao_armazenamento_da_gaveta_da_biblioteca"
                 android:layout_width="44dp"
                 android:layout_height="44dp"
@@ -98,16 +110,7 @@
                     android:layout_marginEnd="20dp"
                     android:background="@android:color/transparent"
                     android:minWidth="0dp"
-                    android:text="@string/biblioteca_de_videos" />
-
-                <Button
-                    android:id="@+id/botao_secao_imagens_da_biblioteca"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginEnd="20dp"
-                    android:background="@android:color/transparent"
-                    android:minWidth="0dp"
-                    android:text="@string/secao_imagens_da_biblioteca" />
+                    android:text="@string/secao_midia_da_biblioteca" />
 
                 <Button
                     android:id="@+id/botao_secao_baixados_da_biblioteca"
@@ -150,6 +153,19 @@
                 android:background="@android:color/transparent"
                 android:minWidth="0dp"
                 android:text="@string/videos_favoritos" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <LinearLayout
+                android:id="@+id/linha_tipos_da_midia_da_biblioteca"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
         </LinearLayout>
 
         <HorizontalScrollView
