@@ -40,6 +40,20 @@ object MontagemDaComposicaoDoProjetoDeVideo {
             )
         }
         val itens = projeto.clipes.map { clipe ->
+            if (clipe.ehImagem) {
+                // Imagem parada: vira vídeo de [duracaoDoTrechoMs] a 30 qps.
+                val duracao = clipe.duracaoDoTrechoMs
+                val imagem = MediaItem.Builder()
+                    .setUri(Uri.parse(clipe.uri))
+                    .setMimeType(mimeDaImagem(clipe.uri))
+                    .setImageDurationMs(duracao)
+                    .build()
+                return@map EditedMediaItem.Builder(imagem)
+                    .setDurationUs(duracao * 1000)
+                    .setFrameRate(30)
+                    .setEffects(Effects(emptyList(), listOfNotNull(apresentacao)))
+                    .build()
+            }
             val midia = MediaItem.Builder()
                 .setUri(Uri.parse(clipe.uri))
                 .setClippingConfiguration(
@@ -62,6 +76,14 @@ object MontagemDaComposicaoDoProjetoDeVideo {
             .experimentalSetForceAudioTrack(true)
             .build()
         return Composition.Builder(sequencia).build()
+    }
+
+    private fun mimeDaImagem(uri: String): String = when (uri.substringAfterLast('.').substringBefore('?').lowercase()) {
+        "jpg", "jpeg" -> MimeTypes.IMAGE_JPEG
+        "webp" -> MimeTypes.IMAGE_WEBP
+        "bmp" -> MimeTypes.IMAGE_BMP
+        "heic", "heif" -> MimeTypes.IMAGE_HEIF
+        else -> MimeTypes.IMAGE_PNG
     }
 
     private fun velocidadeFixa(velocidade: Float) = object : SpeedProvider {

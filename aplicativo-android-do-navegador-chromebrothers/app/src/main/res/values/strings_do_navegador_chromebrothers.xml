@@ -248,6 +248,8 @@
     <string name="estudio_mover_para_frente">Mover ▶</string>
     <string name="estudio_excluir_clipe">Excluir</string>
     <string name="estudio_selo_video">Vídeo</string>
+    <string name="estudio_imagem_sem_velocidade">Imagem não tem velocidade: estique ou encurte pelas alças.</string>
+    <string name="estudio_imagem_sem_audio">Imagem não tem áudio.</string>
     <string name="estudio_nova_imagem_selo">Imagem</string>
     <string name="titulo_da_confirmacao_de_apagar_projeto_do_estudio">Apagar projeto?</string>
     <string name="mensagem_da_confirmacao_de_apagar_projeto_do_estudio">O rascunho sai do Estúdio e não dá para desfazer.</string>

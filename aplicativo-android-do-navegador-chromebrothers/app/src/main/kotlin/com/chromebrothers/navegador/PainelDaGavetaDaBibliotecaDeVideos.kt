@@ -2595,6 +2595,66 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         return true
     }
 
+    // ---- arrasto da gaveta para o editor de vídeo do Estúdio ----
+
+    private fun editorDeVideoRecebeEm(xNaTela: Float, yNaTela: Float): EditorDeVideoDoEstudio? {
+        val video = editorDeVideo ?: return null
+        if (!estudioNaAba || editorOcultoPorTrocaDeAba || editorNaAba) return null
+        return video.takeIf { it.aceitaSoltarEm(xNaTela, yNaTela) }
+    }
+
+    /** Pairando: mostra na linha do tempo onde o clipe entraria (ou apaga a marca fora do editor). */
+    fun indicarSolturaNoEditorDeVideo(xNaTela: Float, yNaTela: Float, estado: EstadoDoArrasteDaBiblioteca): Boolean =
+        indicarSolturaNoEditorDeVideo(xNaTela, yNaTela, podeReceber = !estado.daCamadaDoEditor && estado.caminhoLocal.isNotBlank())
+
+    fun indicarSolturaNoEditorDeVideo(xNaTela: Float, yNaTela: Float, podeReceber: Boolean): Boolean {
+        val video = editorDeVideo ?: return false
+        val alvo = if (!podeReceber) null else editorDeVideoRecebeEm(xNaTela, yNaTela)
+        if (alvo == null) {
+            video.limparIndicacaoDeSoltura()
+            return false
+        }
+        alvo.indicarSoltura(xNaTela, yNaTela)
+        return true
+    }
+
+    fun limparSolturaNoEditorDeVideo() {
+        editorDeVideo?.limparIndicacaoDeSoltura()
+    }
+
+    /** Soltou sobre o editor de vídeo: o vídeo/imagem entra como clipe. */
+    fun soltarNoEditorDeVideo(estado: EstadoDoArrasteDaBiblioteca, xNaTela: Float, yNaTela: Float): Boolean {
+        if (estado.daCamadaDoEditor || estado.caminhoLocal.isBlank()) return false
+        val video = editorDeVideoRecebeEm(xNaTela, yNaTela) ?: return false
+        val ehImagem = estado.tipo == "image"
+        val titulo = if (ehImagem) {
+            bibliotecaDeImagens.buscar(estado.id)?.let { it.nomeExibido?.trim().orEmpty().ifBlank { it.prompt.take(80) } }
+        } else {
+            biblioteca.buscar(estado.id)?.titulo
+        }.orEmpty().ifBlank { File(estado.caminhoLocal).name }
+        return video.soltar(ehImagem, estado.caminhoLocal, titulo, xNaTela, yNaTela)
+    }
+
+    /**
+     * Arquivo local (ex.: imagem arrastada do Visualizador) solto sobre o editor de vídeo. Cópias temporárias
+     * (no cache) são copiadas para uma pasta do Estúdio, para o projeto não perder o arquivo.
+     */
+    fun soltarArquivoNoEditorDeVideo(ehImagem: Boolean, caminhoLocal: String, xNaTela: Float, yNaTela: Float): Boolean {
+        if (caminhoLocal.isBlank()) return false
+        val video = editorDeVideoRecebeEm(xNaTela, yNaTela) ?: return false
+        val origem = File(caminhoLocal).takeIf { it.isFile } ?: return false
+        val arquivo = if (origem.absolutePath.startsWith(activity.cacheDir.absolutePath)) {
+            val pasta = File(activity.filesDir, "midia-do-estudio").apply { mkdirs() }
+            runCatching { origem.copyTo(File(pasta, "${System.currentTimeMillis()}-${origem.name}"), overwrite = true) }.getOrNull()
+                ?: return false
+        } else {
+            origem
+        }
+        return video.soltar(ehImagem, arquivo.absolutePath, arquivo.nameWithoutExtension, xNaTela, yNaTela)
+    }
+
+    fun pontoSobreOEditorDeVideo(xNaTela: Float, yNaTela: Float): Boolean = editorDeVideoRecebeEm(xNaTela, yNaTela) != null
+
     /** Ponto (tela) sobre o editor à vista: soltar a camada ali é cancelar (não cola na página por trás). */
     fun pontoSobreOEditorAVista(xNaTela: Float, yNaTela: Float): Boolean {
         if (!editorAVista() || !visor.isShown) return false

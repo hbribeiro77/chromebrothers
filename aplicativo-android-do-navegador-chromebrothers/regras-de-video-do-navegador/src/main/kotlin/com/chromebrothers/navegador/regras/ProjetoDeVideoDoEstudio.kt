@@ -19,6 +19,8 @@ data class ClipeDoProjetoDeVideo(
     /** Tamanho exibido (já com a rotação aplicada); 0 se desconhecido. */
     val largura: Int = 0,
     val altura: Int = 0,
+    /** Imagem parada: dura o trecho [inicioMs, fimMs) (sem velocidade nem áudio). */
+    val ehImagem: Boolean = false,
 ) {
     val duracaoDoTrechoMs get() = (fimMs - inicioMs).coerceAtLeast(0L)
 
@@ -44,6 +46,39 @@ object EdicaoDoProjetoDeVideoDoEstudio {
     const val DURACAO_MINIMA_MS = 200L
 
     val VELOCIDADES = listOf(0.25f, 0.5f, 1f, 1.5f, 2f, 3f)
+
+    /** Imagem entra com esta duração e pode ser esticada até o máximo pelas alças. */
+    const val DURACAO_PADRAO_DA_IMAGEM_MS = 3_000L
+    const val DURACAO_MAXIMA_DA_IMAGEM_MS = 60_000L
+
+    fun clipeDeImagem(id: String, uri: String, titulo: String, largura: Int, altura: Int) = ClipeDoProjetoDeVideo(
+        id = id,
+        uri = uri,
+        titulo = titulo,
+        duracaoDaFonteMs = DURACAO_MAXIMA_DA_IMAGEM_MS,
+        inicioMs = 0,
+        fimMs = DURACAO_PADRAO_DA_IMAGEM_MS,
+        largura = largura,
+        altura = altura,
+        ehImagem = true,
+    )
+
+    /**
+     * Onde entra um clipe solto em [msGlobal] na linha do tempo: antes do clipe sob o ponto se caiu
+     * na metade da esquerda dele, depois se caiu na da direita; além do fim, no fim.
+     */
+    fun indiceDeInsercao(p: ProjetoDeVideoDoEstudio, msGlobal: Long): Int {
+        var inicio = 0L
+        p.clipes.forEachIndexed { i, c ->
+            val fim = inicio + c.duracaoNaLinhaMs
+            if (msGlobal < fim) return if (msGlobal - inicio < c.duracaoNaLinhaMs / 2) i else i + 1
+            inicio = fim
+        }
+        return p.clipes.size
+    }
+
+    fun inserir(p: ProjetoDeVideoDoEstudio, clipe: ClipeDoProjetoDeVideo, indice: Int): ProjetoDeVideoDoEstudio =
+        p.copy(clipes = p.clipes.toMutableList().apply { add(indice.coerceIn(0, size), clipe) })
 
     data class Posicao(val indice: Int, val msNaLinhaDoClipe: Long, val msNaFonte: Long)
 
@@ -107,12 +142,12 @@ object EdicaoDoProjetoDeVideoDoEstudio {
     }
 
     fun definirVelocidade(p: ProjetoDeVideoDoEstudio, indice: Int, velocidade: Float): ProjetoDeVideoDoEstudio {
-        val c = p.clipes.getOrNull(indice) ?: return p
+        val c = p.clipes.getOrNull(indice)?.takeIf { !it.ehImagem } ?: return p
         return trocar(p, indice, c.copy(velocidade = velocidade.coerceIn(VELOCIDADES.first(), VELOCIDADES.last())))
     }
 
     fun alternarAudio(p: ProjetoDeVideoDoEstudio, indice: Int): ProjetoDeVideoDoEstudio {
-        val c = p.clipes.getOrNull(indice) ?: return p
+        val c = p.clipes.getOrNull(indice)?.takeIf { !it.ehImagem } ?: return p
         return trocar(p, indice, c.copy(semAudio = !c.semAudio))
     }
 
@@ -137,7 +172,7 @@ object EdicaoDoProjetoDeVideoDoEstudio {
             appendLine(
                 listOf(
                     "clipe", c.id, c.uri, c.titulo, c.duracaoDaFonteMs, c.inicioMs, c.fimMs,
-                    c.velocidade, c.semAudio, c.largura, c.altura,
+                    c.velocidade, c.semAudio, c.largura, c.altura, c.ehImagem,
                 ).joinToString("\t") { cod(it.toString()) },
             )
         }
@@ -166,6 +201,8 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                             semAudio = campos[8].toBoolean(),
                             largura = campos[9].toInt(),
                             altura = campos[10].toInt(),
+                            // Projetos antigos (sem o campo) só tinham vídeo.
+                            ehImagem = campos.getOrNull(11)?.toBoolean() ?: false,
                         )
                     }.getOrNull()
                     if (clipe != null) clipes += clipe

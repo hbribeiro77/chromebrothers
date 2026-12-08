@@ -80,4 +80,35 @@ class TesteDoProjetoDeVideoDoEstudio {
         assertEquals(estranho, E.desserializar(E.serializar(estranho)))
         assertNull(E.desserializar("outra coisa"))
     }
+
+    @Test
+    fun imagemTemDuracaoPadraoENaoMudaVelocidadeNemAudio() {
+        val img = E.clipeDeImagem("i", "file:///i.png", "i", 800, 600)
+        assertEquals(3_000, img.duracaoNaLinhaMs)
+        val p = ProjetoDeVideoDoEstudio(listOf(img))
+        assertEquals(p, E.definirVelocidade(p, 0, 2f))
+        assertEquals(p, E.alternarAudio(p, 0))
+        assertEquals(60_000L, E.aparar(p, 0, fimMs = 999_999).clipes[0].fimMs)
+        assertEquals(p, E.desserializar(E.serializar(p)))
+    }
+
+    @Test
+    fun projetoAntigoSemCampoDeImagemContinuaLendo() {
+        val antigo = E.serializar(projeto).lines().joinToString("\n") { linha ->
+            if (linha.startsWith("clipe")) linha.substringBeforeLast('\t') else linha
+        }
+        assertEquals(projeto, E.desserializar(antigo))
+    }
+
+    @Test
+    fun insercaoPelaMetadeDoClipe() {
+        // a: 0..4000, b: 4000..5000
+        assertEquals(0, E.indiceDeInsercao(projeto, 1_000))
+        assertEquals(1, E.indiceDeInsercao(projeto, 3_000))
+        assertEquals(1, E.indiceDeInsercao(projeto, 4_200))
+        assertEquals(2, E.indiceDeInsercao(projeto, 4_800))
+        assertEquals(2, E.indiceDeInsercao(projeto, 50_000))
+        assertEquals(0, E.indiceDeInsercao(ProjetoDeVideoDoEstudio(), 0))
+        assertEquals(listOf("a", "x", "b"), E.inserir(projeto, clipe("x", 0, 500), 1).clipes.map { it.id })
+    }
 }

@@ -3518,6 +3518,9 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                     uriArraste = obterUri() || '';
                     if (!uriArraste) return;
                     destacarPorElemento();
+                    // Componentes com toque longo próprio (menu, visor) zeram o timer no touchmove:
+                    // sem isso o menu deles abre por cima enquanto o fantasma arrasta.
+                    try { el.dispatchEvent(new Event('touchmove', { bubbles: true })); } catch (e) {}
                     iniciarSePreciso({ x: ultimoX, y: ultimoY });
                   }, 300);
                 }, { passive: true });

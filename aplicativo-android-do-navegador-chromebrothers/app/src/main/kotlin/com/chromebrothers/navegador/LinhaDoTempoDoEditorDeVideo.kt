@@ -54,6 +54,22 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             invalidate()
         }
 
+    /** Onde um clipe arrastado da gaveta vai entrar (índice de inserção); null: nada sendo arrastado. */
+    var marcaDeInsercao: Int? = null
+        set(valor) {
+            if (field == valor) return
+            field = valor
+            invalidate()
+        }
+
+    /** Ponto na linha do tempo (ms) sob um x da tela; null se o x está fora desta vista. */
+    fun msNoPontoDaTela(xNaTela: Float, yNaTela: Float): Long? {
+        val loc = IntArray(2)
+        getLocationOnScreen(loc)
+        if (xNaTela < loc[0] || xNaTela > loc[0] + width || yNaTela < loc[1] || yNaTela > loc[1] + height) return null
+        return msDe(xNaTela - loc[0]).coerceAtLeast(0L)
+    }
+
     private val d = resources.displayMetrics.density
     private var pxPorSegundo = 60f * d
     private val pxPorMs get() = pxPorSegundo / 1000f
@@ -116,14 +132,14 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         miniaturas.evictAll()
     }
 
-    private fun miniatura(uri: String, msNaFonte: Long, altura: Int): Bitmap? {
+    private fun miniatura(uri: String, msNaFonte: Long, altura: Int, ehImagem: Boolean = false): Bitmap? {
         val passo = 500L
-        val chave = "$uri@${(msNaFonte / passo) * passo}"
+        val chave = if (ehImagem) "$uri@imagem" else "$uri@${(msNaFonte / passo) * passo}"
         miniaturas.get(chave)?.let { return it }
         if (solto || chave in pedidas) return null
         pedidas += chave
         leitor.execute {
-            val quadro = runCatching {
+            val quadro = if (ehImagem) imagemReduzida(uri, altura * 2) else runCatching {
                 val r = leitores.getOrPut(uri) {
                     MediaMetadataRetriever().apply {
                         if (uri.startsWith("/")) setDataSource(uri) else setDataSource(context, Uri.parse(uri))
@@ -142,6 +158,15 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         }
         return null
     }
+
+    private fun imagemReduzida(uri: String, lado: Int): Bitmap? = runCatching {
+        val caminho = if (uri.startsWith("file:")) Uri.parse(uri).path.orEmpty() else uri
+        val limites = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(caminho, limites)
+        var amostra = 1
+        while (limites.outWidth / (amostra * 2) >= lado && limites.outHeight / (amostra * 2) >= lado) amostra *= 2
+        android.graphics.BitmapFactory.decodeFile(caminho, android.graphics.BitmapFactory.Options().apply { inSampleSize = amostra })
+    }.getOrNull()
 
     // ---- posição ----
 
@@ -190,6 +215,11 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             desenharAlca(canvas, esquerda - larguraDaAlca, topo, esquerda + 2f * d)
             desenharAlca(canvas, direita - 2f * d, topo, direita + larguraDaAlca)
         }
+        marcaDeInsercao?.let { i ->
+            val x = xDe(EdicaoDoProjetoDeVideoDoEstudio.inicioNaLinhaMs(projeto, i))
+            retangulo.set(x - 3f * d, topo - 4f * d, x + 3f * d, topo + alturaDoClipe + 4f * d)
+            canvas.drawRoundRect(retangulo, 3f * d, 3f * d, tintaDaAlca)
+        }
         val meio = width / 2f
         canvas.drawLine(meio, alturaDaRegua, meio, height.toFloat(), tintaDaAgulha)
     }
@@ -221,7 +251,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         while (x < caixa.right && x < width) {
             val msNaLinha = ((x - caixa.left) / pxPorMs).roundToLong()
             val msNaFonte = c.inicioMs + (msNaLinha * c.velocidade).toLong()
-            val quadro = miniatura(c.uri, msNaFonte.coerceAtMost(c.fimMs), altura.toInt())
+            val quadro = miniatura(c.uri, msNaFonte.coerceAtMost(c.fimMs), altura.toInt(), c.ehImagem)
             if (quadro != null && !quadro.isRecycled) {
                 // Corte central para preencher o ladrilho.
                 val razao = largura / altura
@@ -244,6 +274,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
 
     private fun desenharSelos(canvas: Canvas, c: com.chromebrothers.navegador.regras.ClipeDoProjetoDeVideo, caixa: RectF) {
         val selos = buildList {
+            if (c.ehImagem) add("imagem")
             if (c.velocidade != 1f) add(formatarVelocidade(c.velocidade))
             if (c.semAudio) add("sem áudio")
         }

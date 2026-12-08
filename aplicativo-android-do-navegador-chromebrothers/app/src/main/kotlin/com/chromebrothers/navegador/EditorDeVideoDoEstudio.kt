@@ -306,7 +306,9 @@ class EditorDeVideoDoEstudio(
                 gravacaoDosProjetos.apagar(id)
                 return@execute
             }
-            val capa = retrato.clipes.first().let { quadro(it.uri, it.inicioMs, 480) }
+            val capa = retrato.clipes.first().let {
+                if (it.ehImagem) decodificarReduzida(File(Uri.parse(it.uri).path.orEmpty()), 480) else quadro(it.uri, it.inicioMs, 480)
+            }
             gravacaoDosProjetos.guardar(id, retrato, capa)
             capa?.recycle()
         }
@@ -326,6 +328,10 @@ class EditorDeVideoDoEstudio(
 
     private fun escolherVelocidade(ancora: View) {
         val i = alvo() ?: return
+        if (projeto.clipes[i].ehImagem) {
+            Toast.makeText(activity, R.string.estudio_imagem_sem_velocidade, Toast.LENGTH_SHORT).show()
+            return
+        }
         val menu = PopupMenu(activity, ancora)
         E.VELOCIDADES.forEach { v ->
             val item = menu.menu.add(LinhaDoTempoDoEditorDeVideo.formatarVelocidade(v))
@@ -358,7 +364,7 @@ class EditorDeVideoDoEstudio(
 
     // ---- adicionar clipe ----
 
-    private data class Candidato(val uri: String, val titulo: String, val miniatura: File?)
+    private data class Candidato(val uri: String, val titulo: String, val miniatura: File?, val ehImagem: Boolean = false)
 
     private fun candidatos(): List<Candidato> {
         val gravacao = GravacaoDaBibliotecaDeVideosNoArmazenamentoDoAplicativo(activity)
@@ -381,6 +387,16 @@ class EditorDeVideoDoEstudio(
         return (daBiblioteca + baixados).distinctBy { it.uri }
     }
 
+    private fun imagensCandidatas(): List<Candidato> {
+        val gravacao = GravacaoDaBibliotecaDeImagensCapturadasNoArmazenamentoDoAplicativo(activity)
+        return gravacao.carregar().listar().mapNotNull { item ->
+            val arquivo = (gravacao.arquivo(item.nomeDoArquivo) ?: item.caminhoLocal.takeIf { it.isNotBlank() }?.let { File(it) })
+                ?.takeIf { it.isFile } ?: return@mapNotNull null
+            val titulo = item.nomeExibido?.trim().orEmpty().ifBlank { item.prompt.take(80) }.ifBlank { item.nomeDoArquivo }
+            Candidato(Uri.fromFile(arquivo).toString(), titulo, arquivo, ehImagem = true)
+        }.distinctBy { it.uri }
+    }
+
     private fun escolherClipe() {
         val dialogo = Dialog(activity)
         val lista = LinearLayout(activity).apply {
@@ -395,7 +411,13 @@ class EditorDeVideoDoEstudio(
                 setPadding(0, 0, 0, dp(10))
             },
         )
-        val itens = candidatos()
+        val videos = candidatos()
+        val imagens = imagensCandidatas()
+        val itens = if (videos.isEmpty() || imagens.isEmpty()) videos + imagens else {
+            // Cabeçalhos entram como "candidatos" vazios (uri em branco).
+            listOf(Candidato("", activity.getString(R.string.biblioteca_de_videos), null)) + videos +
+                listOf(Candidato("", activity.getString(R.string.secao_imagens_da_biblioteca), null)) + imagens
+        }
         if (itens.isEmpty()) {
             lista.addView(
                 TextView(activity).apply {
@@ -406,6 +428,17 @@ class EditorDeVideoDoEstudio(
             )
         }
         itens.forEach { c ->
+            if (c.uri.isEmpty()) {
+                lista.addView(
+                    TextView(activity).apply {
+                        text = c.titulo
+                        setTextColor(Color.parseColor("#8AB4F8"))
+                        textSize = 13f
+                        setPadding(0, dp(12), 0, dp(4))
+                    },
+                )
+                return@forEach
+            }
             val linhaDoItem = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -441,8 +474,8 @@ class EditorDeVideoDoEstudio(
             )
             lista.addView(linhaDoItem)
             trabalho.execute {
-                val quadro = c.miniatura?.takeIf { it.isFile }?.let { BitmapFactory.decodeFile(it.absolutePath) }
-                    ?: quadro(c.uri, 1_000, 192)
+                val quadro = c.miniatura?.takeIf { it.isFile }?.let { decodificarReduzida(it, 192) }
+                    ?: if (c.ehImagem) null else quadro(c.uri, 1_000, 192)
                 principal.post { if (quadro != null && dialogo.isShowing) imagem.setImageBitmap(quadro) }
             }
         }
@@ -462,7 +495,11 @@ class EditorDeVideoDoEstudio(
         dialogo.show()
     }
 
-    private fun adicionarClipe(c: Candidato) {
+    private fun adicionarClipe(c: Candidato, indice: Int? = null) {
+        if (c.ehImagem) {
+            adicionarImagem(c, indice)
+            return
+        }
         trabalho.execute {
             val info = runCatching {
                 val r = MediaMetadataRetriever()
@@ -493,12 +530,65 @@ class EditorDeVideoDoEstudio(
                     largura = info.second,
                     altura = info.third,
                 )
-                val depoisDe = alvo()
-                val novo = E.adicionar(projeto, clipe, depoisDe)
-                val indice = if (depoisDe == null) novo.clipes.lastIndex else depoisDe + 1
-                aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, indice), selecionar = indice)
+                inserirClipe(clipe, indice)
             }
         }
+    }
+
+    private fun adicionarImagem(c: Candidato, indice: Int?) {
+        trabalho.execute {
+            val caminho = Uri.parse(c.uri).path.orEmpty()
+            val limites = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(caminho, limites)
+            principal.post {
+                if (!estaAberto()) return@post
+                if (limites.outWidth <= 0 || limites.outHeight <= 0) {
+                    Toast.makeText(activity, R.string.estudio_clipe_ilegivel, Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                inserirClipe(E.clipeDeImagem(novoIdDeClipe(), c.uri, c.titulo, limites.outWidth, limites.outHeight), indice)
+            }
+        }
+    }
+
+    /** Sem [indice]: depois do clipe alvo (ou no fim). */
+    private fun inserirClipe(clipe: ClipeDoProjetoDeVideo, indice: Int?) {
+        val lugar = indice ?: alvo()?.plus(1) ?: projeto.clipes.size
+        val novo = E.inserir(projeto, clipe, lugar)
+        val i = lugar.coerceIn(0, novo.clipes.lastIndex)
+        aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i), selecionar = i)
+    }
+
+    // ---- soltar vindo da gaveta (arrasto fantasma) ----
+
+    /** O ponto da tela está sobre o editor (prévia ou linha do tempo)? */
+    fun aceitaSoltarEm(xNaTela: Float, yNaTela: Float): Boolean {
+        if (!estaAberto() || !vista.isShown) return false
+        val loc = IntArray(2)
+        vista.getLocationOnScreen(loc)
+        return xNaTela >= loc[0] && xNaTela <= loc[0] + vista.width && yNaTela >= loc[1] && yNaTela <= loc[1] + vista.height
+    }
+
+    /** Onde o clipe entraria se soltasse aqui: na linha do tempo, pelo ponto; fora dela, depois do alvo. */
+    private fun indiceParaSoltar(xNaTela: Float, yNaTela: Float): Int {
+        val ms = linha.msNoPontoDaTela(xNaTela, yNaTela)
+        return if (ms != null) E.indiceDeInsercao(projeto, ms) else (alvo()?.plus(1) ?: projeto.clipes.size)
+    }
+
+    fun indicarSoltura(xNaTela: Float, yNaTela: Float) {
+        linha.marcaDeInsercao = if (aceitaSoltarEm(xNaTela, yNaTela)) indiceParaSoltar(xNaTela, yNaTela) else null
+    }
+
+    fun limparIndicacaoDeSoltura() {
+        linha.marcaDeInsercao = null
+    }
+
+    fun soltar(ehImagem: Boolean, caminhoLocal: String, titulo: String, xNaTela: Float, yNaTela: Float): Boolean {
+        if (!aceitaSoltarEm(xNaTela, yNaTela) || caminhoLocal.isBlank()) return false
+        val indice = indiceParaSoltar(xNaTela, yNaTela)
+        limparIndicacaoDeSoltura()
+        adicionarClipe(Candidato(Uri.fromFile(File(caminhoLocal)).toString(), titulo, null, ehImagem), indice)
+        return true
     }
 
     // ---- exportar ----
@@ -662,6 +752,10 @@ class EditorDeVideoDoEstudio(
         ferramenta(R.string.estudio_velocidade) { escolherVelocidade(it) }
         ferramenta(R.string.estudio_audio) {
             val i = alvo() ?: return@ferramenta
+            if (projeto.clipes[i].ehImagem) {
+                Toast.makeText(activity, R.string.estudio_imagem_sem_audio, Toast.LENGTH_SHORT).show()
+                return@ferramenta
+            }
             aplicar(E.alternarAudio(projeto, i), selecionar = i)
         }
         ferramenta(R.string.estudio_duplicar) {
@@ -728,6 +822,14 @@ class EditorDeVideoDoEstudio(
     private fun abrirFonte(r: MediaMetadataRetriever, uri: String) {
         if (uri.startsWith("/")) r.setDataSource(uri) else r.setDataSource(activity, Uri.parse(uri))
     }
+
+    private fun decodificarReduzida(arquivo: File, lado: Int): Bitmap? = runCatching {
+        val limites = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(arquivo.absolutePath, limites)
+        var amostra = 1
+        while (limites.outWidth / (amostra * 2) >= lado && limites.outHeight / (amostra * 2) >= lado) amostra *= 2
+        BitmapFactory.decodeFile(arquivo.absolutePath, BitmapFactory.Options().apply { inSampleSize = amostra })
+    }.getOrNull()
 
     private fun quadro(uri: String, ms: Long, lado: Int): Bitmap? = runCatching {
         val r = MediaMetadataRetriever()

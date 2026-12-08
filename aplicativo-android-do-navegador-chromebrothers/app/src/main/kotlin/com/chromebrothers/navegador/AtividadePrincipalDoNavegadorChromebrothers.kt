@@ -8984,8 +8984,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         capa.y = yNaTela - loc[1] - metade
         considerarTrocaDeAbaPorPairarFantasma(xNaTela, yNaTela)
         sondarEditavelProximoNaPaginaParaArrasteDaBiblioteca(xNaTela, yNaTela)
+        sobreOEditorDeVideoNoArraste = estadoDoArrasteDaBibliotecaAtivo?.let { estado ->
+            ::painelDaBibliotecaDeVideos.isInitialized &&
+                painelDaBibliotecaDeVideos.indicarSolturaNoEditorDeVideo(xNaTela, yNaTela, estado)
+        } == true
         atualizarCorDoMaisDoFantasmaDaBiblioteca(xNaTela, yNaTela)
     }
+
+    /** Pairando sobre o editor de vídeo do Estúdio (soltar ali põe o clipe na linha do tempo). */
+    private var sobreOEditorDeVideoNoArraste = false
 
     /** Camada do editor pairando/solta sobre o próprio editor: não é destino (soltar ali cancela). */
     private fun camadaDoEditorSobreOEditor(xNaTela: Float, yNaTela: Float): Boolean =
@@ -9012,6 +9019,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 } else {
                     Toast.makeText(this, R.string.so_imagens_podem_ser_anexadas_ao_chat_pelo_arraste, Toast.LENGTH_SHORT).show()
                 }
+                return
+            }
+            if (estado != null && ::painelDaBibliotecaDeVideos.isInitialized &&
+                painelDaBibliotecaDeVideos.soltarNoEditorDeVideo(estado, xNaTela, yNaTela)
+            ) {
                 return
             }
             if (estado != null && ::painelDaColecao.isInitialized) {
@@ -9085,7 +9097,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             .corIndicaPodeSoltar(
                 sobreGeradorMcp = sobreGerador,
                 editavelProximoNaPagina = editavelProximoNaPaginaNoArrasteDaBiblioteca,
-            ) || (estadoDoArrasteDaBibliotecaAtivo?.tipo == "image" && soltouSobreOChat(xNaTela, yNaTela))
+            ) || (estadoDoArrasteDaBibliotecaAtivo?.tipo == "image" && soltouSobreOChat(xNaTela, yNaTela)) ||
+            sobreOEditorDeVideoNoArraste
         mais.setTextColor(if (podeSoltar) corMaisArrastePodeSoltar else corMaisArrasteNeutro)
     }
 
@@ -9305,6 +9318,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
 
     private fun encerrarFantasmaDaBiblioteca(restaurarBloqueioDaGaveta: Boolean = true) {
         limparEstadoDoPairarAbaNoArrasteDoFantasma()
+        sobreOEditorDeVideoNoArraste = false
+        if (::painelDaBibliotecaDeVideos.isInitialized) painelDaBibliotecaDeVideos.limparSolturaNoEditorDeVideo()
         fantasmaDoArrasteDaBiblioteca?.let { capa -> (capa.parent as? ViewGroup)?.removeView(capa) }
         fantasmaDoArrasteDaBiblioteca = null
         maisDoFantasmaDaBiblioteca = null
@@ -9933,6 +9948,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
 
     private fun atualizarCorDoMaisDoFantasmaDoArraste(xNaTela: Float, yNaTela: Float) {
         val mais = maisDoFantasmaDoArrasteDeImagemDoComponente ?: return
+        // Editor de vídeo do Estúdio sob o dedo (fora das janelas da coleção): marca onde o clipe entra.
+        sobreOEditorDeVideoNoArraste = ::painelDaBibliotecaDeVideos.isInitialized &&
+            painelDaBibliotecaDeVideos.indicarSolturaNoEditorDeVideo(
+                xNaTela,
+                yNaTela,
+                podeReceber = !(::painelDaColecao.isInitialized && painelDaColecao.pontoSobreAlgumaJanelaDaColecao(xNaTela, yNaTela)) &&
+                    com.chromebrothers.navegador.regras.AberturaDeMidiaLocalDoComponenteDaColecao
+                        .esquemaAceito(uriDoArrasteDeImagemDoComponente.orEmpty()),
+            )
         val tipoMcp = tipoGeradorMcpQueAceitaReferencia(xNaTela, yNaTela)
         val sobreAGradeDeOrigem = sobreAGradeDoGeradorDeOrigem(xNaTela, yNaTela)
         geradorDeOrigemDoArraste?.let { origem ->
@@ -9966,7 +9990,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     editavelProximoNaPagina = editavelProximoNaPaginaNoArrasteDoComponente,
                     salvarNoVisualizador = imagemDoSiteSobreOVisualizador(xNaTela, yNaTela) ||
                         midiaGeradaSobreOVisualizador(xNaTela, yNaTela),
-                ) || soltouSobreOChat(xNaTela, yNaTela)
+                ) || soltouSobreOChat(xNaTela, yNaTela) || sobreOEditorDeVideoNoArraste
         mais.setTextColor(if (podeSoltar && !sobreAGradeDeOrigem) corMaisArrastePodeSoltar else corMaisArrasteNeutro)
         atualizarZonaDeCancelarDoFantasma(xNaTela, yNaTela, tipoMcp)
     }
@@ -10093,6 +10117,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     }
 
     private fun encerrarFantasmaDoArrasteDeImagemDoComponente(limparDestaqueDaCarta: Boolean = true) {
+        sobreOEditorDeVideoNoArraste = false
+        if (::painelDaBibliotecaDeVideos.isInitialized) painelDaBibliotecaDeVideos.limparSolturaNoEditorDeVideo()
         // Sem destino decidido (cancelou, erro, menu): o visor de onde o fantasma saiu volta.
         restaurarVisorAposArraste(fechar = false)
         if (::painelDaBibliotecaDeVideos.isInitialized) painelDaBibliotecaDeVideos.fecharCamadasAbertasPeloArraste()
@@ -10190,8 +10216,38 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         var tipoMcp = ""
         var painelMcp: PainelDaColecaoFlutuanteDoChatDoNavegador? = null
         var anexouNoChat = false
+        var foiProEditorDeVideo = false
         runOnUiThread {
             try {
+                // Sobre o editor de vídeo do Estúdio (fora das janelas da coleção): vira clipe na linha do tempo.
+                // Galeria/site (content://, http): copia para a pasta do Estúdio antes (o projeto guarda o arquivo).
+                val sobreJanelaDaColecao = ::painelDaColecao.isInitialized &&
+                    painelDaColecao.pontoSobreAlgumaJanelaDaColecao(xNaTela, yNaTela)
+                if (!sobreJanelaDaColecao && painelDaBibliotecaDeVideos.pontoSobreOEditorDeVideo(xNaTela, yNaTela)) {
+                    restaurarVisorAposArraste(fechar = true)
+                    encerrarFantasmaDoArrasteDeImagemDoComponente()
+                    restaurarColecaoAposArrasteDoComponente()
+                    foiProEditorDeVideo = true
+                    val caminhoDoClipe = caminhoLocalDeUriDeMidiaDoComponente(uriCheia)
+                    Thread {
+                        val arquivo = caminhoDoClipe.takeIf { it.isNotBlank() }
+                            ?: leituraDeMidiaDoComponenteDaColecao.copiarParaArquivoLocal(
+                                uriCheia,
+                                java.io.File(filesDir, "midia-do-estudio"),
+                                "imagem-${System.currentTimeMillis()}",
+                            )?.absolutePath
+                        runOnUiThread {
+                            val entrou = arquivo != null && painelDaBibliotecaDeVideos.soltarArquivoNoEditorDeVideo(
+                                ehImagem = true,
+                                caminhoLocal = arquivo,
+                                xNaTela = xNaTela,
+                                yNaTela = yNaTela,
+                            )
+                            if (!entrou) Toast.makeText(this, R.string.estudio_clipe_ilegivel, Toast.LENGTH_LONG).show()
+                        }
+                    }.start()
+                    return@runOnUiThread
+                }
                 if (soltouSobreOChat(xNaTela, yNaTela)) {
                     val bytes = bytesProntosParaColarNoSoltar
                     val mime = mimeProntosParaColarNoSoltar ?: mimeDaUriDeMidiaDoComponente(uriCheia)
@@ -10292,6 +10348,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
         if (anexouNoChat) return regras.mensagemOk("camada", "anexo_do_chat")
+        if (foiProEditorDeVideo) return regras.mensagemOk("camada", "editor_de_video")
         return when (destino) {
             com.chromebrothers.navegador.regras.DestinoDoSoltarDoArrasteDoComponenteDaColecao.FUNDIR_EDITOR ->
                 enviarImagemDoComponenteParaCamadaDoEditor(
