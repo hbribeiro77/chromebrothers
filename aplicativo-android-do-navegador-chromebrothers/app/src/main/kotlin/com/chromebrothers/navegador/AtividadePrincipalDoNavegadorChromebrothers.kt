@@ -1801,7 +1801,14 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         painelDaColecao.ligarVideosDaGradeDoVisualizador(
             abrirAoLado = { uris, indice -> abrirVideosDaGradeDoVisualizadorAoLado(uris, indice) },
-            mostrarMenu = { uri, reproduzirAqui -> mostrarMenuDoVideoDaGradeDoVisualizador(uri, reproduzirAqui) },
+            mostrarMenu = { uri, reproduzirAqui ->
+                // A grade arma o arraste do vídeo antes: o menu só abre se o dedo soltar parado.
+                if (arrasteDoComponenteEhVideo && uriDoArrasteDeImagemDoComponente != null) {
+                    menuDoVideoPendenteDoArraste = { mostrarMenuDoVideoDaGradeDoVisualizador(uri, reproduzirAqui) }
+                } else {
+                    mostrarMenuDoVideoDaGradeDoVisualizador(uri, reproduzirAqui)
+                }
+            },
         )
         painelDaColecao.ligarServicoDeGeracaoDeImagemViaMcp(servicoDeGeracaoDeImagemViaMcpDaColecao)
         painelDaColecao.ligarEscolherImagemDeReferenciaDaGeracao { painel, origem ->
@@ -8450,6 +8457,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             R.id.botao_reproduzir_video_do_visualizador_no_player_embutido,
             R.id.botao_abrir_video_do_visualizador_em_janela_flutuante,
             R.id.botao_abrir_video_do_visualizador_em_tela_cheia,
+            R.id.botao_enviar_video_do_visualizador_para_o_editor_de_video,
             R.id.botao_mover_video_do_visualizador_para_a_galeria,
             R.id.botao_excluir_video_do_visualizador,
             R.id.botao_cancelar_menu_do_video_do_visualizador,
@@ -8479,6 +8487,13 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         val uriLimpa = com.chromebrothers.navegador.regras.InterpretacaoDoCabecalhoRangeHttpParaMidiaDaColecao
             .uriSemParametroDeMiniatura(uri)
+        raiz.findViewById<Button>(R.id.botao_enviar_video_do_visualizador_para_o_editor_de_video).setOnClickListener {
+            dialogo.dismiss()
+            fecharVisorDeVideosSeMostrar(uriLimpa)
+            val enviou = ::painelDaBibliotecaDeVideos.isInitialized &&
+                painelDaBibliotecaDeVideos.enviarVideoParaOEditorDeVideo(uriLimpa, nomeDaMidiaDoComponente(uriLimpa))
+            if (!enviou) Toast.makeText(this, R.string.estudio_feche_o_editor_de_imagem, Toast.LENGTH_LONG).show()
+        }
         raiz.findViewById<Button>(R.id.botao_mover_video_do_visualizador_para_a_galeria).apply {
             // Só vídeo gerado guardado dentro do app (downloads já estão em pasta pública).
             visibility = if (com.chromebrothers.navegador.regras.MovimentoDaMidiaGeradaParaAGaleria.podeMover(uriLimpa)) {
@@ -9614,10 +9629,32 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             veioDaPagina = false,
         )
         uriDoArrasteDeImagemDoComponente = uriCheia
+        val ehVideo = midiaDoComponenteEhVideo(uriCheia)
+        arrasteDoComponenteEhVideo = ehVideo
+        val miniaturaJaCarregadaNoInicio = miniaturaJaCarregada != null
         val capa = fantasmaDoArrasteDeImagemDoComponente
         val mime = mimeDaUriDeMidiaDoComponente(uriCheia)
         Thread {
             runCatching {
+                if (ehVideo) {
+                    // Vídeo: só o 1º quadro para o fantasma (ler os bytes seria ler o vídeo inteiro).
+                    if (miniaturaJaCarregadaNoInicio) return@runCatching
+                    val u = Uri.parse(uriCheia)
+                    val arquivo = when (u.scheme) {
+                        "content" -> geradorDeMiniaturasDaGradeDoVisualizador.arquivoEmCacheDeConteudo(u, true, 512)
+                        "file" -> geradorDeMiniaturasDaGradeDoVisualizador.arquivoEmCacheDeArquivo(java.io.File(u.path.orEmpty()), true, 512)
+                        else -> null
+                    }
+                    val bmp = arquivo?.let { BitmapFactory.decodeFile(it.absolutePath) } ?: return@runCatching
+                    runOnUiThread {
+                        if (fantasmaDoArrasteDeImagemDoComponente === capa && capa != null) {
+                            atualizarBitmapDoFantasmaDoArrasteDeImagem(bmp)
+                        } else if (!bmp.isRecycled) {
+                            bmp.recycle()
+                        }
+                    }
+                    return@runCatching
+                }
                 val bytesThumb = leituraDeMidiaDoComponenteDaColecao.ler(uriDeMiniaturaParaArrasteDoComponente(uriCheia))
                 if (bytesThumb != null && bytesThumb.isNotEmpty()) {
                     if (bytesProntosParaColarNoSoltar == null) {
@@ -9652,6 +9689,36 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
 
     /** Bitmap da carta tocada na grade nativa (já em memória) para o fantasma nascer com a foto. */
     private var miniaturaJaCarregada: Bitmap? = null
+
+    /** O fantasma leva um vídeo (Visualizador/Galeria): só a linha do tempo do editor de vídeo recebe. */
+    private var arrasteDoComponenteEhVideo = false
+
+    /** Toque longo no vídeo da grade sem arrastar: o menu do vídeo abre no soltar parado. */
+    private var menuDoVideoPendenteDoArraste: (() -> Unit)? = null
+
+    private fun midiaDoComponenteEhVideo(uriTexto: String): Boolean {
+        val semQ = uriTexto.substringBefore('?')
+        if (semQ.startsWith("content:", ignoreCase = true)) {
+            runCatching { contentResolver.getType(Uri.parse(semQ)) }.getOrNull()?.let { return it.startsWith("video/") }
+            if (semQ.contains("/video/")) return true
+        }
+        return Regex("""\.(mp4|webm|mkv|mov|m4v|3gp|avi)$""", RegexOption.IGNORE_CASE).containsMatchIn(semQ)
+    }
+
+    /** Nome legível da mídia (título do clipe): nome do arquivo no aparelho, sem extensão. */
+    private fun nomeDaMidiaDoComponente(uriTexto: String): String {
+        val u = runCatching { Uri.parse(uriTexto.substringBefore('?')) }.getOrNull() ?: return ""
+        val nome = if (u.scheme == "content") {
+            runCatching {
+                contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()
+        } else {
+            null
+        } ?: Uri.decode(u.lastPathSegment.orEmpty())
+        return nome.substringBeforeLast('.').ifBlank { nome }
+    }
 
     /** Toque longo na foto de um visor de imagem: mesmo fantasma da grade (já com a miniatura em memória). */
     private fun iniciarArrasteFantasmaDoVisorDeImagem(uri: String, xNaTela: Float, yNaTela: Float) {
@@ -9957,6 +10024,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     com.chromebrothers.navegador.regras.AberturaDeMidiaLocalDoComponenteDaColecao
                         .esquemaAceito(uriDoArrasteDeImagemDoComponente.orEmpty()),
             )
+        if (arrasteDoComponenteEhVideo) {
+            // Vídeo só tem um destino: a linha do tempo do editor de vídeo.
+            mais.setTextColor(if (sobreOEditorDeVideoNoArraste) corMaisArrastePodeSoltar else corMaisArrasteNeutro)
+            return
+        }
         val tipoMcp = tipoGeradorMcpQueAceitaReferencia(xNaTela, yNaTela)
         val sobreAGradeDeOrigem = sobreAGradeDoGeradorDeOrigem(xNaTela, yNaTela)
         geradorDeOrigemDoArraste?.let { origem ->
@@ -10137,6 +10209,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         bitmapDoFantasmaDoArrasteDeImagemDoComponente = null
         uriDoArrasteDeImagemDoComponente = null
+        arrasteDoComponenteEhVideo = false
+        menuDoVideoPendenteDoArraste = null
         tamanhoDoFantasmaDoArrastePx = 0
         bytesProntosParaColarNoSoltar = null
         bytesProntosSaoMiniatura = false
@@ -10179,6 +10253,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         veioDaPagina: Boolean = false,
     ): String {
         val regras = com.chromebrothers.navegador.regras.AberturaDeMidiaLocalDoComponenteDaColecao
+        val ehVideo = arrasteDoComponenteEhVideo
+        val menuDoVideo = menuDoVideoPendenteDoArraste
         // Preferir URI cheia guardada no fantasma; senão tirar ?cb_thumb= da grade.
         val uriCheia = uriDoArrasteDeImagemDoComponente
             ?.takeIf { it.isNotBlank() }
@@ -10197,7 +10273,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 runOnUiThread {
                     encerrarFantasmaDoArrasteDeImagemDoComponente(limparDestaqueDaCarta = false)
                     restaurarColecaoAposArrasteDoComponente()
-                    mostrarOpcoesDaMidiaDoComponenteNoToqueLongo(uriCheia)
+                    when {
+                        menuDoVideo != null -> menuDoVideo()
+                        ehVideo -> mostrarMenuDoVideoDaGradeDoVisualizador(uriCheia) { abrirVideoDoComponenteNoPlayer(uriCheia) }
+                        else -> mostrarOpcoesDaMidiaDoComponenteNoToqueLongo(uriCheia)
+                    }
                 }
                 return regras.mensagemOk("modal", "opcoes")
             }
@@ -10217,12 +10297,31 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         var painelMcp: PainelDaColecaoFlutuanteDoChatDoNavegador? = null
         var anexouNoChat = false
         var foiProEditorDeVideo = false
+        var videoCancelado = false
         runOnUiThread {
             try {
                 // Sobre o editor de vídeo do Estúdio (fora das janelas da coleção): vira clipe na linha do tempo.
                 // Galeria/site (content://, http): copia para a pasta do Estúdio antes (o projeto guarda o arquivo).
                 val sobreJanelaDaColecao = ::painelDaColecao.isInitialized &&
                     painelDaColecao.pontoSobreAlgumaJanelaDaColecao(xNaTela, yNaTela)
+                if (ehVideo) {
+                    // Vídeo: entra na linha do tempo pela própria uri; fora do editor, cancela.
+                    val sobreOEditor = !sobreJanelaDaColecao && painelDaBibliotecaDeVideos.pontoSobreOEditorDeVideo(xNaTela, yNaTela)
+                    restaurarVisorAposArraste(fechar = sobreOEditor)
+                    encerrarFantasmaDoArrasteDeImagemDoComponente()
+                    restaurarColecaoAposArrasteDoComponente()
+                    painelDaBibliotecaDeVideos.limparSolturaNoEditorDeVideo()
+                    if (sobreOEditor) {
+                        foiProEditorDeVideo = painelDaBibliotecaDeVideos.soltarVideoNoEditorDeVideo(
+                            uriCheia,
+                            nomeDaMidiaDoComponente(uriCheia),
+                            xNaTela,
+                            yNaTela,
+                        )
+                    }
+                    videoCancelado = !foiProEditorDeVideo
+                    return@runOnUiThread
+                }
                 if (!sobreJanelaDaColecao && painelDaBibliotecaDeVideos.pontoSobreOEditorDeVideo(xNaTela, yNaTela)) {
                     restaurarVisorAposArraste(fechar = true)
                     encerrarFantasmaDoArrasteDeImagemDoComponente()
@@ -10349,6 +10448,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
         if (anexouNoChat) return regras.mensagemOk("camada", "anexo_do_chat")
         if (foiProEditorDeVideo) return regras.mensagemOk("camada", "editor_de_video")
+        if (videoCancelado) return regras.mensagemOk("camada", "cancelado")
         return when (destino) {
             com.chromebrothers.navegador.regras.DestinoDoSoltarDoArrasteDoComponenteDaColecao.FUNDIR_EDITOR ->
                 enviarImagemDoComponenteParaCamadaDoEditor(

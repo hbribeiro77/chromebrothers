@@ -3541,8 +3541,8 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
               function armarImg(img) {
                 var carta = cartaDe(img);
                 if (carta && carta.getAttribute('data-tipo') === 'video') {
-                  // Capa do vídeo na grade: toque abre o player; não arrasta a capa como imagem.
-                  armarGestosDeArraste(img, function () { return ''; }, {
+                  // Capa do vídeo na grade: toque abre o player; o arraste leva o vídeo (só o editor de vídeo recebe).
+                  armarGestosDeArraste(img, function () { return uriDeImg(img); }, {
                     video: true,
                     uriToque: uriDeImg(img),
                   });

@@ -431,11 +431,9 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
         destacar(item.uri)
         carta.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         recycler.stopScroll()
-        if (regras.ehVideo(item)) {
-            mostrarMenuDoVideo(item.uri) { tocar(item) }
-        } else {
-            iniciarArraste(item.uri, xTela, yTela, CacheDeMiniaturasEmMemoria.obter(item.uri))
-        }
+        // Vídeo também arrasta (para o editor de vídeo); o menu dele fica para o soltar parado.
+        iniciarArraste(item.uri, xTela, yTela, CacheDeMiniaturasEmMemoria.obter(item.uri))
+        if (regras.ehVideo(item)) mostrarMenuDoVideo(item.uri) { tocar(item) }
         // O fantasma passa a consumir o gesto na Activity; limpa o toque pendente da grade.
         val agora = SystemClock.uptimeMillis()
         val cancelar = MotionEvent.obtain(agora, agora, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)

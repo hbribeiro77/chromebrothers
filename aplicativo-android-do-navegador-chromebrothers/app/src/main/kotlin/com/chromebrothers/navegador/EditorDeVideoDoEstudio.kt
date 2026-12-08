@@ -584,11 +584,23 @@ class EditorDeVideoDoEstudio(
     }
 
     fun soltar(ehImagem: Boolean, caminhoLocal: String, titulo: String, xNaTela: Float, yNaTela: Float): Boolean {
-        if (!aceitaSoltarEm(xNaTela, yNaTela) || caminhoLocal.isBlank()) return false
+        if (caminhoLocal.isBlank()) return false
+        return soltarUri(ehImagem, Uri.fromFile(File(caminhoLocal)).toString(), titulo, xNaTela, yNaTela)
+    }
+
+    /** Como [soltar], com a uri da fonte (vídeo da galeria fica no content://, sem cópia). */
+    fun soltarUri(ehImagem: Boolean, uri: String, titulo: String, xNaTela: Float, yNaTela: Float): Boolean {
+        if (!aceitaSoltarEm(xNaTela, yNaTela) || uri.isBlank()) return false
         val indice = indiceParaSoltar(xNaTela, yNaTela)
         limparIndicacaoDeSoltura()
-        adicionarClipe(Candidato(Uri.fromFile(File(caminhoLocal)).toString(), titulo, null, ehImagem), indice)
+        adicionarClipe(Candidato(uri, titulo, null, ehImagem), indice)
         return true
+    }
+
+    /** "Enviar para o editor de vídeo": o vídeo entra no fim do projeto. */
+    fun adicionarVideoNoFim(uri: String, titulo: String) {
+        if (!estaAberto() || uri.isBlank()) return
+        adicionarClipe(Candidato(uri, titulo, null), projeto.clipes.size)
     }
 
     // ---- exportar ----

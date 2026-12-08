@@ -2655,6 +2655,25 @@ class PainelDaGavetaDaBibliotecaDeVideos(
 
     fun pontoSobreOEditorDeVideo(xNaTela: Float, yNaTela: Float): Boolean = editorDeVideoRecebeEm(xNaTela, yNaTela) != null
 
+    /** Vídeo arrastado do Visualizador/Galeria: entra pela uri (content:// não é copiado). */
+    fun soltarVideoNoEditorDeVideo(uri: String, titulo: String, xNaTela: Float, yNaTela: Float): Boolean {
+        val video = editorDeVideoRecebeEm(xNaTela, yNaTela) ?: return false
+        return video.soltarUri(false, uri, titulo, xNaTela, yNaTela)
+    }
+
+    /**
+     * "Enviar para o editor de vídeo" no menu do vídeo: abre o Estúdio e põe o vídeo no fim do
+     * projeto aberto, ou num projeto novo. False se o editor de imagem ocupa a aba.
+     */
+    fun enviarVideoParaOEditorDeVideo(uri: String, titulo: String): Boolean {
+        val video = editorDeVideo ?: return false
+        if (editorNaAba || !abrirEstudio()) return false
+        if (!video.estaAberto()) video.abrirNovo()
+        sincronizarSuporteDaAba()
+        video.adicionarVideoNoFim(uri, titulo)
+        return true
+    }
+
     /** Ponto (tela) sobre o editor à vista: soltar a camada ali é cancelar (não cola na página por trás). */
     fun pontoSobreOEditorAVista(xNaTela: Float, yNaTela: Float): Boolean {
         if (!editorAVista() || !visor.isShown) return false
