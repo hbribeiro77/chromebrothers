@@ -125,6 +125,7 @@ class GravacaoDaBibliotecaDeImagensCapturadasNoArmazenamentoDoAplicativo(
         biblioteca: BibliotecaDeImagensCapturadasDoNavegador,
         imagem: Bitmap,
         formato: com.chromebrothers.navegador.regras.TamanhoDaExportacaoDaComposicao.Formato,
+        origem: String? = null,
     ): Pair<ItemDaBibliotecaDeImagensCapturadas, ByteArray>? {
         val regra = com.chromebrothers.navegador.regras.TamanhoDaExportacaoDaComposicao
         val saida = java.io.ByteArrayOutputStream()
@@ -144,6 +145,7 @@ class GravacaoDaBibliotecaDeImagensCapturadasNoArmazenamentoDoAplicativo(
             instante = System.currentTimeMillis(),
             nomeDoArquivo = nome,
             naGaleria = false,
+            origem = origem,
         )
         gravar(biblioteca)
         return item to bytes

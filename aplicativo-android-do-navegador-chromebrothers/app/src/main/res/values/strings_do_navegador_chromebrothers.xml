@@ -230,6 +230,15 @@
     <string name="estudio_adicionar_clipe">Adicionar clipe</string>
     <string name="estudio_sem_videos_para_adicionar">Nenhum vídeo salvo no aparelho. Vídeos baixados ou gerados aparecem aqui.</string>
     <string name="estudio_clipe_ilegivel">Não deu para ler esse vídeo.</string>
+    <string name="estudio_da_galeria_do_aparelho">Da galeria do aparelho…</string>
+    <string name="estudio_video_da_galeria">Vídeo da galeria</string>
+    <string name="estudio_imagem_da_galeria">Imagem da galeria</string>
+    <string name="estudio_capturar_quadro">Capturar quadro</string>
+    <string name="estudio_quadro_salvar">Salvar na biblioteca</string>
+    <string name="estudio_quadro_editar">Abrir no editor de imagem</string>
+    <string name="estudio_quadro_congelar">Congelar aqui (3 s)</string>
+    <string name="estudio_quadro_salvo">Quadro salvo na biblioteca (Mídia › Imagens).</string>
+    <string name="estudio_quadro_falhou">Não deu para capturar esse quadro.</string>
     <string name="menu_video_do_visualizador_enviar_para_o_editor_de_video">Enviar para o editor de vídeo</string>
     <string name="estudio_feche_o_editor_de_imagem">Feche o editor de imagem do Estúdio antes.</string>
     <string name="estudio_exportando">Exportando… %1$d%%</string>

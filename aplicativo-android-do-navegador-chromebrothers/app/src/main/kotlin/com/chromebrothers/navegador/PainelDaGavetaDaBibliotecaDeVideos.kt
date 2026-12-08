@@ -334,6 +334,11 @@ class PainelDaGavetaDaBibliotecaDeVideos(
             gravacaoDosProjetosDeVideo,
             aoVoltar = { sincronizarSuporteDaAba() },
             aoProjetoGuardado = { telaDoEstudio?.atualizar() },
+            aoGuardarQuadro = { quadro -> guardarQuadroDoVideoNaBiblioteca(quadro) },
+            aoEditarQuadro = { quadro ->
+                editarImagemVindaDaPagina(quadro)
+                mostrarPainelPorTrasDoEditorMaximizado()
+            },
         )
         suporte.addView(
             video.vista,
@@ -2654,6 +2659,20 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     }
 
     fun pontoSobreOEditorDeVideo(xNaTela: Float, yNaTela: Float): Boolean = editorDeVideoRecebeEm(xNaTela, yNaTela) != null
+
+    /** "Capturar quadro › Salvar na biblioteca": entra em Mídia › Imagens com origem Estúdio. */
+    private fun guardarQuadroDoVideoNaBiblioteca(quadro: android.graphics.Bitmap): Boolean {
+        val gravado = runCatching {
+            gravacaoDeImagens.guardarImagemExportada(
+                bibliotecaDeImagens,
+                quadro,
+                com.chromebrothers.navegador.regras.TamanhoDaExportacaoDaComposicao.Formato.JPEG,
+                origem = OrigemDaMidiaNaBibliotecaDoNavegador.ESTUDIO,
+            )
+        }.getOrNull()
+        if (gravado != null) atualizar()
+        return gravado != null
+    }
 
     /** Vídeo arrastado do Visualizador/Galeria: entra pela uri (content:// não é copiado). */
     fun soltarVideoNoEditorDeVideo(uri: String, titulo: String, xNaTela: Float, yNaTela: Float): Boolean {

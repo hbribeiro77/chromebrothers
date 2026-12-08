@@ -54,6 +54,10 @@ class EditorDeVideoDoEstudio(
     private val aoVoltar: () -> Unit,
     /** O projeto terminou de ser gravado (a tela inicial relê a lista). */
     private val aoProjetoGuardado: () -> Unit,
+    /** Capturar quadro › Salvar: grava o bitmap na biblioteca de imagens (true se gravou). */
+    private val aoGuardarQuadro: (Bitmap) -> Boolean,
+    /** Capturar quadro › Editar: o editor de imagem fica com o bitmap. */
+    private val aoEditarQuadro: (Bitmap) -> Unit,
 ) {
     private val d = activity.resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -411,6 +415,15 @@ class EditorDeVideoDoEstudio(
                 setPadding(0, 0, 0, dp(10))
             },
         )
+        lista.addView(
+            botaoDeTexto(activity.getString(R.string.estudio_da_galeria_do_aparelho), destaque = true) {
+                dialogo.dismiss()
+                escolherDaGaleriaDoAparelho()
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            },
+        )
         val videos = candidatos()
         val imagens = imagensCandidatas()
         val itens = if (videos.isEmpty() || imagens.isEmpty()) videos + imagens else {
@@ -761,6 +774,7 @@ class EditorDeVideoDoEstudio(
             ferramentas.addView(b)
         }
         ferramenta(R.string.estudio_dividir) { dividir() }
+        ferramenta(R.string.estudio_capturar_quadro) { escolherCapturaDeQuadro(it) }
         ferramenta(R.string.estudio_velocidade) { escolherVelocidade(it) }
         ferramenta(R.string.estudio_audio) {
             val i = alvo() ?: return@ferramenta
@@ -829,6 +843,163 @@ class EditorDeVideoDoEstudio(
         setPadding(dp(14), dp(8), dp(14), dp(8))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { marginEnd = dp(8) }
         setOnClickListener { aoToque(it) }
+    }
+
+    // ---- galeria do aparelho (seletor de fotos do Android) ----
+
+    private val seletorDaGaleria by lazy {
+        (activity as androidx.activity.ComponentActivity).activityResultRegistry.register(
+            "estudio-video-galeria-do-aparelho",
+            androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(20),
+        ) { uris -> if (uris.isNotEmpty()) adicionarDaGaleria(uris) }
+    }
+
+    private fun escolherDaGaleriaDoAparelho() {
+        player?.pause()
+        seletorDaGaleria.launch(
+            androidx.activity.result.PickVisualMediaRequest(
+                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo,
+            ),
+        )
+    }
+
+    /**
+     * Na ordem escolhida, depois do clipe alvo (ou no fim). Vídeo fica na uri do aparelho (com a
+     * permissão guardada, para o projeto abrir depois); imagem é copiada para a pasta do Estúdio.
+     */
+    private fun adicionarDaGaleria(uris: List<Uri>) {
+        val base = alvo()?.plus(1) ?: projeto.clipes.size
+        trabalho.execute {
+            uris.forEachIndexed { i, uri ->
+                val tipo = runCatching { activity.contentResolver.getType(uri) }.getOrNull().orEmpty()
+                // O seletor de fotos esconde o nome do arquivo (devolve só o número da mídia).
+                val nome = nomeNoAparelho(uri).takeUnless { n -> n.isBlank() || n.all { it.isDigit() } }
+                    ?: activity.getString(
+                        if (tipo.startsWith("video/")) R.string.estudio_video_da_galeria else R.string.estudio_imagem_da_galeria,
+                    )
+                if (tipo.startsWith("video/")) {
+                    runCatching {
+                        activity.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    adicionarClipe(Candidato(uri.toString(), nome, null), base + i)
+                } else {
+                    val copia = runCatching {
+                        val pasta = File(activity.filesDir, "midia-do-estudio").apply { mkdirs() }
+                        val extensao = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(tipo) ?: "jpg"
+                        val destino = File(pasta, "galeria-${System.currentTimeMillis()}-$i.$extensao")
+                        activity.contentResolver.openInputStream(uri)?.use { entrada ->
+                            destino.outputStream().use { entrada.copyTo(it) }
+                        } ?: return@runCatching null
+                        destino
+                    }.getOrNull()
+                    if (copia == null) {
+                        principal.post { Toast.makeText(activity, R.string.estudio_clipe_ilegivel, Toast.LENGTH_LONG).show() }
+                    } else {
+                        adicionarClipe(Candidato(Uri.fromFile(copia).toString(), nome, null, ehImagem = true), base + i)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun nomeNoAparelho(uri: Uri): String {
+        val nome = runCatching {
+            activity.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+        return nome.substringBeforeLast('.').ifBlank { nome }
+    }
+
+    // ---- capturar quadro ----
+
+    private enum class DestinoDoQuadro { SALVAR, EDITAR, CONGELAR }
+
+    private fun escolherCapturaDeQuadro(ancora: View) {
+        if (projeto.clipes.isEmpty()) return
+        player?.pause()
+        val menu = PopupMenu(activity, ancora)
+        menu.menu.add(0, 0, 0, R.string.estudio_quadro_salvar)
+        menu.menu.add(0, 1, 1, R.string.estudio_quadro_editar)
+        menu.menu.add(0, 2, 2, R.string.estudio_quadro_congelar)
+        menu.setOnMenuItemClickListener { item ->
+            capturarQuadro(DestinoDoQuadro.entries[item.itemId])
+            true
+        }
+        menu.show()
+    }
+
+    /** Quadro sob a agulha, na resolução do arquivo (clipe de imagem: a própria imagem). */
+    private fun capturarQuadro(destino: DestinoDoQuadro) {
+        val msGlobal = linha.posicaoMs
+        val pos = E.localizar(projeto, msGlobal) ?: return
+        val clipe = projeto.clipes[pos.indice]
+        trabalho.execute {
+            val bmp = runCatching {
+                if (clipe.ehImagem) {
+                    BitmapFactory.decodeFile(Uri.parse(clipe.uri).path.orEmpty())
+                } else {
+                    val r = MediaMetadataRetriever()
+                    try {
+                        abrirFonte(r, clipe.uri)
+                        r.getFrameAtTime(pos.msNaFonte * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
+                    } finally {
+                        runCatching { r.release() }
+                    }
+                }
+            }.getOrNull()
+            // Congelar: o quadro vira arquivo do Estúdio (o projeto guarda a uri).
+            val arquivo = if (bmp != null && destino == DestinoDoQuadro.CONGELAR) {
+                runCatching {
+                    val pasta = File(activity.filesDir, "midia-do-estudio").apply { mkdirs() }
+                    File(pasta, "quadro-${System.currentTimeMillis()}.jpg").also { f ->
+                        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
+            principal.post {
+                if (bmp == null || (destino == DestinoDoQuadro.CONGELAR && arquivo == null)) {
+                    Toast.makeText(activity, R.string.estudio_quadro_falhou, Toast.LENGTH_LONG).show()
+                    bmp?.recycle()
+                    return@post
+                }
+                when (destino) {
+                    DestinoDoQuadro.SALVAR -> {
+                        val ok = aoGuardarQuadro(bmp)
+                        bmp.recycle()
+                        Toast.makeText(
+                            activity,
+                            if (ok) R.string.estudio_quadro_salvo else R.string.estudio_quadro_falhou,
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    DestinoDoQuadro.EDITAR -> aoEditarQuadro(bmp) // o editor de imagem recicla
+                    DestinoDoQuadro.CONGELAR -> {
+                        val (l, a) = bmp.width to bmp.height
+                        bmp.recycle()
+                        if (!estaAberto()) return@post
+                        congelarEm(msGlobal, arquivo!!, l, a)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Divide o clipe na agulha e põe o quadro parado no meio (um passo só no desfazer). */
+    private fun congelarEm(msGlobal: Long, arquivo: File, largura: Int, altura: Int) {
+        val titulo = "Quadro ${LinhaDoTempoDoEditorDeVideo.tempo(msGlobal)}"
+        val clipe = E.clipeDeImagem(novoIdDeClipe(), Uri.fromFile(arquivo).toString(), titulo, largura, altura)
+        val pos = E.localizar(projeto, msGlobal) ?: return
+        val dividido = E.dividir(projeto, msGlobal, novoIdDeClipe())
+        val (base, indice) = if (dividido != null) {
+            dividido to pos.indice + 1
+        } else {
+            projeto to E.indiceDeInsercao(projeto, msGlobal)
+        }
+        val novo = E.inserir(base, clipe, indice)
+        aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, indice), selecionar = indice)
     }
 
     private fun abrirFonte(r: MediaMetadataRetriever, uri: String) {
