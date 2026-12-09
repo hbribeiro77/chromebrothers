@@ -39,7 +39,6 @@ import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.max
 import java.util.concurrent.Executors
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.chromebrothers.navegador.regras.AbrirComposicaoVaziaDaEdicao
 import com.chromebrothers.navegador.regras.AcompanhamentoDosDownloadsDeMidiaNaGaveta
@@ -1904,37 +1903,36 @@ class PainelDaGavetaDaBibliotecaDeVideos(
     }
 
     private fun pedirNovoNomeDoDownload(item: DownloadDeMidiaNaGaveta) {
-        val campo = EditText(activity)
-        campo.setSingleLine(true)
-        campo.setText(item.titulo)
-        campo.setSelection(campo.text.length)
-        AlertDialog.Builder(activity)
-            .setTitle(R.string.titulo_renomear_video_baixado)
-            .setView(campo)
-            .setPositiveButton(R.string.renomear_video_baixado) { _, _ ->
+        CaixaDeConfirmacaoDoNavegador.pedirTexto(
+            activity,
+            activity.getString(R.string.titulo_renomear_video_baixado),
+            "",
+            item.titulo,
+            activity.getString(R.string.renomear_video_baixado),
+        ) { novoNome ->
                 try {
                     val nomeAtual = item.nomeDoArquivo.ifBlank { "${item.titulo}.mp4" }
                     AlteracaoDoArquivoDeMidiaBaixadoNaPastaDoChromeBrothers.renomear(
                         activity.contentResolver,
                         item.uri,
                         nomeAtual,
-                        campo.text.toString(),
+                        novoNome,
                     )
                     Toast.makeText(activity, R.string.video_baixado_renomeado, Toast.LENGTH_LONG).show()
                     if (estaAberto() && secao == SecaoDaGaveta.BAIXADOS) desenharLista()
                 } catch (_: Exception) {
                     Toast.makeText(activity, R.string.nome_de_video_baixado_invalido, Toast.LENGTH_LONG).show()
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
     }
 
     private fun confirmarExclusaoDoDownload(item: DownloadDeMidiaNaGaveta) {
-        AlertDialog.Builder(activity)
-            .setTitle(R.string.excluir_video_baixado)
-            .setMessage(R.string.confirmar_exclusao_do_video_baixado)
-            .setPositiveButton(R.string.excluir_video_baixado) { _, _ ->
+        CaixaDeConfirmacaoDoNavegador.mostrar(
+            activity,
+            activity.getString(R.string.excluir_video_baixado),
+            activity.getString(R.string.confirmar_exclusao_do_video_baixado),
+            activity.getString(R.string.excluir_video_baixado),
+        ) {
                 val apagou = try {
                     AlteracaoDoArquivoDeMidiaBaixadoNaPastaDoChromeBrothers.excluir(
                         activity.contentResolver,
@@ -1945,7 +1943,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
                 }
                 if (!apagou) {
                     Toast.makeText(activity, R.string.video_baixado_nao_excluido, Toast.LENGTH_LONG).show()
-                    return@setPositiveButton
+                    return@mostrar
                 }
                 miniaturasDosDownloads.remove(item.uri)?.let { quadro ->
                     if (!quadro.isRecycled) quadro.recycle()
@@ -1953,9 +1951,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
                 acompanhamento.esquecer(item.uri)
                 Toast.makeText(activity, R.string.video_baixado_excluido, Toast.LENGTH_LONG).show()
                 if (estaAberto() && secao == SecaoDaGaveta.BAIXADOS) desenharLista()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
     }
 
     private fun removerDoHistorico(item: ItemDaBibliotecaDeVideos) {
@@ -3911,20 +3907,19 @@ class PainelDaGavetaDaBibliotecaDeVideos(
 
     private fun pedirNovoNome(item: ItemDaBibliotecaDeImagensCapturadas) {
         val uri = item.uriDaGaleria ?: return
-        val campo = EditText(activity)
-        campo.setSingleLine(true)
-        campo.setText(item.nomeExibido?.substringBeforeLast('.') ?: "")
-        campo.setSelection(campo.text.length)
-        AlertDialog.Builder(activity)
-            .setTitle(R.string.titulo_renomear_imagem_da_galeria)
-            .setView(campo)
-            .setPositiveButton(R.string.renomear_imagem_da_galeria) { _, _ ->
+        CaixaDeConfirmacaoDoNavegador.pedirTexto(
+            activity,
+            activity.getString(R.string.titulo_renomear_imagem_da_galeria),
+            "",
+            item.nomeExibido?.substringBeforeLast('.') ?: "",
+            activity.getString(R.string.renomear_imagem_da_galeria),
+        ) { novoNome ->
                 try {
                     val nome = GravadorDeQuadroDeVideoNaGaleriaEAreaDeTransferencia.renomearNaGaleria(
                         activity,
                         Uri.parse(uri),
                         item.nomeExibido ?: "imagem.jpg",
-                        campo.text.toString(),
+                        novoNome,
                     )
                     bibliotecaDeImagens.renomear(item.id, nome)
                     gravacaoDeImagens.gravar(bibliotecaDeImagens)
@@ -3933,9 +3928,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
                 } catch (_: Exception) {
                     Toast.makeText(activity, R.string.nome_de_imagem_invalido, Toast.LENGTH_LONG).show()
                 }
-            }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+        }
     }
 
     private fun baixar(item: ItemDaBibliotecaDeImagensCapturadas): Boolean {

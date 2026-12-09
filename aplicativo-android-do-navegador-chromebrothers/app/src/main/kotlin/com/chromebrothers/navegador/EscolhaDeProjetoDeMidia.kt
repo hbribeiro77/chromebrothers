@@ -1,57 +1,79 @@
 package com.chromebrothers.navegador
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 
-/** Caixas de projeto usadas fora do Visualizador (cards da geração MCP, exportação do Estúdio). */
+/** Caixas de projeto (no visual escuro do app) usadas pelo Visualizador, cards da geração MCP e Estúdio. */
 object EscolhaDeProjetoDeMidia {
     /**
      * Lista os projetos e "＋ Novo projeto…"; devolve o id escolhido (ou criado).
-     * [marcado] aparece com ✓ (ex.: projeto em que o item já está).
+     * [marcados] aparecem com ✓ (ex.: projetos em que o item já está).
      */
     fun escolher(activity: Activity, titulo: String, marcados: Set<String> = emptySet(), aoEscolher: (String) -> Unit) {
-        val projetos = CatalogoDaMidiaNoAparelho.projetos()
-        val rotulos = projetos.map { p ->
-            (if (p.id in marcados) "✓ " else "") + p.nome + (if (p.ativo) "  ● ativo" else "")
-        } + "＋ Novo projeto…"
-        AlertDialog.Builder(activity)
-            .setTitle(titulo)
-            .setItems(rotulos.toTypedArray()) { _, i ->
-                if (i < projetos.size) aoEscolher(projetos[i].id) else criar(activity, sugerirAtivo = false, aoCriar = aoEscolher)
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
+        val opcoes = CatalogoDaMidiaNoAparelho.projetos().map { p ->
+            ((if (p.id in marcados) "✓  " else "") + p.nome + (if (p.ativo) "  ● ativo" else "")) to p.id as String?
+        } + ("＋ Novo projeto…" to null)
+        CaixaDeEscolhaDoNavegador.mostrar(activity, titulo, opcoes) { id ->
+            if (id != null) aoEscolher(id) else criar(activity, sugerirAtivo = false, aoCriar = aoEscolher)
+        }
     }
 
     /** Nome do projeto e, opcionalmente, já torná-lo o ativo. */
     fun criar(activity: Activity, sugerirAtivo: Boolean, aoCriar: (String) -> Unit) {
-        val d = activity.resources.displayMetrics.density
-        val caixa = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding((20 * d).toInt(), (8 * d).toInt(), (20 * d).toInt(), 0)
-        }
-        val campo = EditText(activity).apply {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val densidade = activity.resources.displayMetrics.density
+        val dialogo = Dialog(activity)
+        val raiz = activity.layoutInflater.inflate(R.layout.layout_caixa_de_dialogo_do_editor_de_imagem, null) as LinearLayout
+        raiz.findViewById<TextView>(R.id.titulo_da_caixa_de_dialogo_do_editor).text = "Novo projeto"
+        val campo = raiz.findViewById<EditText>(R.id.campo_da_caixa_de_dialogo_do_editor).apply {
+            visibility = View.VISIBLE
             hint = "Nome do projeto"
-            isSingleLine = true
         }
         val ativo = CheckBox(activity).apply {
             text = "Adicionar sozinho o que eu gerar, baixar ou exportar daqui em diante"
             isChecked = sugerirAtivo
+            textSize = 15f
+            setTextColor(Color.parseColor("#C4C7CE"))
+            buttonTintList = ColorStateList.valueOf(Color.parseColor("#8AB4F8"))
         }
-        caixa.addView(campo)
-        caixa.addView(ativo)
-        AlertDialog.Builder(activity)
-            .setTitle("Novo projeto")
-            .setView(caixa)
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Criar") { _, _ ->
-                val p = CatalogoDaMidiaNoAparelho.criarProjeto(campo.text.toString())
-                if (ativo.isChecked) CatalogoDaMidiaNoAparelho.ativar(p.id)
-                aoCriar(p.id)
-            }
-            .show()
+        raiz.addView(
+            ativo,
+            raiz.indexOfChild(campo) + 1,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (12 * densidade).toInt()
+            },
+        )
+        val cancelar = raiz.findViewById<Button>(R.id.botao_cancelar_da_caixa_de_dialogo_do_editor)
+        val confirmar = raiz.findViewById<Button>(R.id.botao_confirmar_da_caixa_de_dialogo_do_editor)
+        cancelar.text = activity.getString(R.string.cancelar_caixa_do_editor)
+        confirmar.text = "Criar"
+        confirmar.setTextColor(Color.parseColor("#F5C518"))
+        listOf(cancelar, confirmar).forEach {
+            it.backgroundTintList = null
+            it.stateListAnimator = null
+        }
+        cancelar.setOnClickListener { dialogo.dismiss() }
+        confirmar.setOnClickListener {
+            dialogo.dismiss()
+            val p = CatalogoDaMidiaNoAparelho.criarProjeto(campo.text.toString())
+            if (ativo.isChecked) CatalogoDaMidiaNoAparelho.ativar(p.id)
+            aoCriar(p.id)
+        }
+        dialogo.setContentView(raiz)
+        dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialogo.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialogo.show()
+        dialogo.window?.setLayout((520 * densidade).toInt(), WindowManager.LayoutParams.WRAP_CONTENT)
+        campo.requestFocus()
     }
 }

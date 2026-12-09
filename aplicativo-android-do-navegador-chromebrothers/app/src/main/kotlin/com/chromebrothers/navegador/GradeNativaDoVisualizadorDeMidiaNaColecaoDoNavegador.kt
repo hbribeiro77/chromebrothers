@@ -465,50 +465,11 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
     }
 
     /** Nome do projeto + "adicionar sozinho daqui em diante" (o projeto ativo). */
-    private fun criarProjeto(aoCriar: (String) -> Unit) {
-        val caixa = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-        }
-        val campo = android.widget.EditText(activity).apply {
-            hint = "Nome do projeto"
-            isSingleLine = true
-        }
-        val ativo = android.widget.CheckBox(activity).apply {
-            text = "Adicionar sozinho o que eu gerar, baixar ou exportar daqui em diante"
-            isChecked = true
-        }
-        caixa.addView(campo)
-        caixa.addView(ativo)
-        android.app.AlertDialog.Builder(activity)
-            .setTitle("Novo projeto")
-            .setView(caixa)
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Criar") { _, _ ->
-                val p = CatalogoDaMidiaNoAparelho.criarProjeto(campo.text.toString())
-                if (ativo.isChecked) CatalogoDaMidiaNoAparelho.ativar(p.id)
-                aoCriar(p.id)
-            }
-            .show()
-    }
+    private fun criarProjeto(aoCriar: (String) -> Unit) =
+        EscolhaDeProjetoDeMidia.criar(activity, sugerirAtivo = true, aoCriar = aoCriar)
 
-    private fun pedirTexto(titulo: String, inicial: String, aoConfirmar: (String) -> Unit) {
-        val campo = android.widget.EditText(activity).apply {
-            setText(inicial)
-            isSingleLine = true
-            setSelection(inicial.length)
-        }
-        val caixa = FrameLayout(activity).apply {
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(campo)
-        }
-        android.app.AlertDialog.Builder(activity)
-            .setTitle(titulo)
-            .setView(caixa)
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("OK") { _, _ -> aoConfirmar(campo.text.toString()) }
-            .show()
-    }
+    private fun pedirTexto(titulo: String, inicial: String, aoConfirmar: (String) -> Unit) =
+        CaixaDeConfirmacaoDoNavegador.pedirTexto(activity, titulo, "", inicial, "OK", aoConfirmar = aoConfirmar)
 
     private fun favoritarMarcados() {
         if (marcados.isEmpty()) return
