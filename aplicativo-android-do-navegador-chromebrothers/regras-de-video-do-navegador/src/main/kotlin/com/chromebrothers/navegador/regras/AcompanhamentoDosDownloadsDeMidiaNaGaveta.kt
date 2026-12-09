@@ -25,6 +25,8 @@ data class ArquivoDeMidiaSalvoNaGaveta(
     val instante: Long,
     val tamanho: Long = -1,
     val mime: String = "",
+    /** Chave de [OrigemDaMidiaNoVisualizadorDeMidia] (filtro de origem do Visualizador); vazio = sem classificação. */
+    val categoria: String = "",
 )
 
 class AcompanhamentoDosDownloadsDeMidiaNaGaveta {

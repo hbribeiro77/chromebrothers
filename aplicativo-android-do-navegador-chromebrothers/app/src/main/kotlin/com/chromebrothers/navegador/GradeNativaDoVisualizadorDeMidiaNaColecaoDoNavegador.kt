@@ -24,15 +24,18 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.chromebrothers.navegador.regras.AtualizacaoAoVivoDaGradeDoVisualizadorDeMidiaAoChegarArquivoNovo
 import com.chromebrothers.navegador.regras.HtmlDoComponenteDoVisualizadorDeMidiaNaColecao
 import com.chromebrothers.navegador.regras.ItemDaPastaEscolhidaPeloComponente
-import com.chromebrothers.navegador.regras.MidiaGeradaViaMcpListadaNoVisualizadorDeMidiaDaColecao
+import com.chromebrothers.navegador.regras.LimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao
+import com.chromebrothers.navegador.regras.OrigemDaMidiaNoVisualizadorDeMidia
 import com.chromebrothers.navegador.regras.RegrasDaGradeNativaDoVisualizadorDeMidiaNaColecao
 import com.chromebrothers.navegador.regras.RegrasDaGradeNativaDoVisualizadorDeMidiaNaColecao.Filtro
+import com.chromebrothers.navegador.regras.RegrasDoCatalogoDaMidia
 import com.chromebrothers.navegador.regras.RegrasDoVisorExternoDeImagemDoVisualizadorDeMidiaNaGavetaDoChat
 import java.io.File
 import java.util.concurrent.Executors
@@ -64,7 +67,23 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
     private var cortados = 0
     private var totalEncontrado = 0
     private var filtro = Filtro.daChave(preferencias.getString("filtro", "tudo"))
+    // O antigo filtro "MCP" virou a origem "Gerados".
+    private var origem = OrigemDaMidiaNoVisualizadorDeMidia.daChave(
+        preferencias.getString("origem", null)
+            ?: if (preferencias.getString("filtro", null) == "mcp") OrigemDaMidiaNoVisualizadorDeMidia.GERADOS.chave else null,
+    )
     private var maiores = preferencias.getBoolean("maiores", false)
+    private var soFavoritos = preferencias.getBoolean("favoritos", false)
+    private var projetoFiltrado: String? = preferencias.getString("projeto", null)
+    private var busca = ""
+
+    /** O que a grade desenha: cabeçalhos de data e cartas (as cartas são exatamente [visiveis]). */
+    private sealed class Linha {
+        data class Cabecalho(val texto: String) : Linha()
+        data class Item(val item: ItemDaPastaEscolhidaPeloComponente) : Linha()
+    }
+    private var linhas: List<Linha> = emptyList()
+    private var posicaoDaUri: Map<String, Int> = emptyMap()
     private var modoSelecao = false
     private val marcados = linkedSetOf<String>()
     private var uriEmFoco: String? = null
@@ -80,6 +99,12 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
     private lateinit var botaoExcluir: TextView
     private lateinit var contagem: TextView
     private val botoesDeFiltro = mutableMapOf<Filtro, TextView>()
+    private val botoesDeOrigem = mutableMapOf<OrigemDaMidiaNoVisualizadorDeMidia, TextView>()
+    private lateinit var botaoFavoritos: TextView
+    private lateinit var botaoProjetos: TextView
+    private lateinit var botaoFavoritarMarcados: TextView
+    private lateinit var botaoProjetoDosMarcados: TextView
+    private val aplicarBusca = Runnable { aplicarFiltro() }
 
     init {
         raiz = LinearLayout(activity).apply {
@@ -88,6 +113,9 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             isClickable = true
         }
         raiz.addView(montarBarra())
+        raiz.addView(montarBarraDeOrigem())
+        raiz.addView(montarBarraDeOrganizacao())
+        CatalogoDaMidiaNoAparelho.iniciar(activity)
         status = TextView(activity).apply {
             setTextColor(Color.parseColor("#8B91A1"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -96,6 +124,10 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
         }
         raiz.addView(status)
         gerenciador = GridLayoutManager(activity, 3)
+        gerenciador.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int): Int =
+                if (linhas.getOrNull(position) is Linha.Cabecalho) gerenciador.spanCount else 1
+        }
         recycler = RecyclerView(activity).apply {
             layoutManager = gerenciador
             adapter = adaptador
@@ -112,6 +144,8 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
         raiz.addView(recycler, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         atualizarBarra()
         CacheDeMiniaturasEmMemoria.ouvintes += { chave -> notificarUri(chave, CARGA_FOTO) }
+        // Favorito ou projeto mudou (aqui ou em outra janela do Visualizador): refaz o filtro.
+        CatalogoDaMidiaNoAparelho.ouvintes += { principal.post { if (todos.isNotEmpty()) aplicarFiltro(diferencial = true) } }
     }
 
     fun estaVisivel(): Boolean = raiz.parent != null && raiz.visibility == View.VISIBLE
@@ -158,6 +192,8 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
                 mime = o.optString("mime"),
                 pasta = false,
                 tamanho = o.optLong("tamanho", 0L),
+                categoria = o.optString("categoria"),
+                instante = o.optLong("instante", 0L),
             )
         }
         cortados = obj.optInt("cortados", 0)
@@ -178,7 +214,7 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             notificarUri(anterior)
             notificarUri(alvo)
         }
-        val pos = visiveis.indexOfFirst { semMiniatura(it.uri) == alvo }
+        val pos = visiveis.firstOrNull { semMiniatura(it.uri) == alvo }?.let { posicaoDaUri[it.uri] } ?: -1
         val primeira = gerenciador.findFirstCompletelyVisibleItemPosition()
         val ultima = gerenciador.findLastCompletelyVisibleItemPosition()
         if (RegrasDoVisorExternoDeImagemDoVisualizadorDeMidiaNaGavetaDoChat
@@ -206,7 +242,7 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             modoSelecao = !modoSelecao
             if (!modoSelecao) marcados.clear()
             atualizarBarra()
-            adaptador.notifyItemRangeChanged(0, visiveis.size, CARGA_ESTADO)
+            adaptador.notifyItemRangeChanged(0, linhas.size, CARGA_ESTADO)
         }
         linha.addView(botaoSelecionar)
         val grupo = LinearLayout(activity).apply {
@@ -222,7 +258,6 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             Filtro.TUDO to "Tudo",
             Filtro.IMAGENS to "Imagens",
             Filtro.VIDEOS to "Vídeos",
-            Filtro.MCP to "MCP",
         ).forEach { (f, rotulo) ->
             val b = TextView(activity).apply {
                 text = rotulo
@@ -245,6 +280,10 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             ajustarColunas()
         }
         linha.addView(botaoMaiores, margemInicio())
+        botaoFavoritarMarcados = botao("★ Favoritar") { favoritarMarcados() }
+        linha.addView(botaoFavoritarMarcados, margemInicio())
+        botaoProjetoDosMarcados = botao("Projeto…") { escolherProjetoParaMarcados(it) }
+        linha.addView(botaoProjetoDosMarcados, margemInicio())
         botaoExcluir = botao("Excluir") { excluirMarcados() }
         linha.addView(botaoExcluir, margemInicio())
         contagem = TextView(activity).apply {
@@ -259,11 +298,256 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
         }
     }
 
-    private fun botao(rotulo: String, acao: () -> Unit): TextView = TextView(activity).apply {
+    /** Segunda fileira: de onde veio (Baixados, Gerados, Estúdio, Capturas, Galeria, Aparelho). */
+    private fun montarBarraDeOrigem(): View {
+        val linha = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), dp(8))
+        }
+        OrigemDaMidiaNoVisualizadorDeMidia.entries.forEach { o ->
+            val b = TextView(activity).apply {
+                text = o.rotulo
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setPadding(dp(11), dp(5), dp(11), dp(5))
+                setOnClickListener { escolherOrigem(o) }
+            }
+            botoesDeOrigem[o] = b
+            linha.addView(b, if (botoesDeOrigem.size == 1) LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT) else margemInicio())
+        }
+        return HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Color.parseColor("#1B1D24"))
+            addView(linha)
+        }
+    }
+
+    private fun escolherOrigem(o: OrigemDaMidiaNoVisualizadorDeMidia) {
+        val jaEstava = origem == o
+        origem = o
+        preferencias.edit().putString("origem", o.chave).apply()
+        aplicarFiltro()
+        recycler.scrollToPosition(0)
+        // Sem acesso: pede. Com acesso só a algumas fotos, tocar de novo em "Aparelho" reabre o
+        // seletor do Android (trocar as escolhidas ou permitir tudo).
+        val pedir = o == OrigemDaMidiaNoVisualizadorDeMidia.APARELHO &&
+            (!temPermissaoDoAparelho() || (jaEstava && soAlgumasDoAparelho()))
+        if (pedir) {
+            val pedidor = activity as? PedidorDePermissoesDoAndroid ?: return
+            pedidor.pedirPermissoesDoAndroid(permissoesDoAparelho()) {
+                // "Permitir só algumas" volta como negado para IMAGES/VIDEO: relê de qualquer jeito.
+                recarregar()
+            }
+        }
+    }
+
+    private fun soAlgumasDoAparelho(): Boolean =
+        android.os.Build.VERSION.SDK_INT >= 34 &&
+            permissoesDoAparelho().none {
+                activity.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            } &&
+            activity.checkSelfPermission(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun permissoesDoAparelho(): List<String> =
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            listOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            listOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+
+    /** Android 14+: "Permitir só algumas" também vale (aí só as escolhidas aparecem). */
+    private fun temPermissaoDoAparelho(): Boolean {
+        val concedida = { p: String -> activity.checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        if (permissoesDoAparelho().any(concedida)) return true
+        return android.os.Build.VERSION.SDK_INT >= 34 && concedida(android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+    }
+
+    private fun botao(rotulo: String, acao: (View) -> Unit): TextView = TextView(activity).apply {
         text = rotulo
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         setPadding(dp(11), dp(7), dp(11), dp(7))
-        setOnClickListener { acao() }
+        setOnClickListener { acao(it) }
+    }
+
+    // ---------- organização: busca, favoritos, projetos ----------
+
+    /** Terceira fileira: busca (nome, prompt, modelo), só favoritos e projetos. */
+    private fun montarBarraDeOrganizacao(): View {
+        val linha = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), dp(8))
+            setBackgroundColor(Color.parseColor("#1B1D24"))
+        }
+        val campo = android.widget.EditText(activity).apply {
+            hint = "Buscar nome, prompt, modelo…"
+            setHintTextColor(Color.parseColor("#6B7180"))
+            setTextColor(Color.parseColor("#E8EAF0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            isSingleLine = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = fundoDeBotao("#12141A", "#2E323D")
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    busca = s?.toString().orEmpty()
+                    principal.removeCallbacks(aplicarBusca)
+                    principal.postDelayed(aplicarBusca, 250L)
+                }
+            })
+        }
+        linha.addView(campo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        botaoFavoritos = botao("★ Favoritos") {
+            soFavoritos = !soFavoritos
+            preferencias.edit().putBoolean("favoritos", soFavoritos).apply()
+            aplicarFiltro()
+        }
+        linha.addView(botaoFavoritos, margemInicio())
+        botaoProjetos = botao("Projetos ▾") { mostrarMenuDeProjetos(it) }
+        linha.addView(botaoProjetos, margemInicio())
+        return linha
+    }
+
+    private fun filtrarPorProjeto(id: String?) {
+        projetoFiltrado = id
+        preferencias.edit().putString("projeto", id).apply()
+        aplicarFiltro()
+        recycler.scrollToPosition(0)
+    }
+
+    private fun quantosNoProjeto(p: com.chromebrothers.navegador.regras.ProjetoDeMidia): Int =
+        todos.count { p.contem(it.uri, it.instante, it.categoria) }
+
+    private fun mostrarMenuDeProjetos(ancora: View) {
+        val projetos = CatalogoDaMidiaNoAparelho.projetos()
+        val menu = android.widget.PopupMenu(activity, ancora)
+        val acoes = mutableMapOf<Int, () -> Unit>()
+        var id = 1
+        fun item(texto: String, acao: () -> Unit) {
+            menu.menu.add(0, id, id, texto)
+            acoes[id] = acao
+            id++
+        }
+        item(if (projetoFiltrado == null) "✓ Todos os itens" else "Todos os itens") { filtrarPorProjeto(null) }
+        projetos.forEach { p ->
+            val marca = if (p.id == projetoFiltrado) "✓ " else ""
+            val ativo = if (p.ativo) " ● ativo" else ""
+            item("$marca${p.nome} (${quantosNoProjeto(p)})$ativo") { filtrarPorProjeto(p.id) }
+        }
+        item("＋ Novo projeto…") { criarProjeto(aoCriar = { filtrarPorProjeto(it) }) }
+        val atual = CatalogoDaMidiaNoAparelho.projeto(projetoFiltrado)
+        if (atual != null) {
+            if (atual.ativo) {
+                item("Parar de adicionar sozinho a \"${atual.nome}\"") { CatalogoDaMidiaNoAparelho.ativar(null) }
+            } else {
+                item("Tornar \"${atual.nome}\" o projeto ativo") { CatalogoDaMidiaNoAparelho.ativar(atual.id) }
+            }
+            item("Renomear \"${atual.nome}\"…") {
+                pedirTexto("Renomear projeto", atual.nome) { nome -> CatalogoDaMidiaNoAparelho.renomearProjeto(atual.id, nome) }
+            }
+            item("Apagar o projeto \"${atual.nome}\"") {
+                CaixaDeConfirmacaoDoNavegador.mostrar(
+                    activity = activity,
+                    titulo = "Apagar o projeto?",
+                    mensagem = "O projeto \"${atual.nome}\" sai da lista. As imagens e vídeos dele continuam no aparelho.",
+                    textoConfirmar = "Apagar projeto",
+                ) {
+                    CatalogoDaMidiaNoAparelho.apagarProjeto(atual.id)
+                    filtrarPorProjeto(null)
+                }
+            }
+        }
+        menu.setOnMenuItemClickListener { acoes[it.itemId]?.invoke(); true }
+        menu.show()
+    }
+
+    /** Nome do projeto + "adicionar sozinho daqui em diante" (o projeto ativo). */
+    private fun criarProjeto(aoCriar: (String) -> Unit) {
+        val caixa = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        val campo = android.widget.EditText(activity).apply {
+            hint = "Nome do projeto"
+            isSingleLine = true
+        }
+        val ativo = android.widget.CheckBox(activity).apply {
+            text = "Adicionar sozinho o que eu gerar, baixar ou exportar daqui em diante"
+            isChecked = true
+        }
+        caixa.addView(campo)
+        caixa.addView(ativo)
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Novo projeto")
+            .setView(caixa)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Criar") { _, _ ->
+                val p = CatalogoDaMidiaNoAparelho.criarProjeto(campo.text.toString())
+                if (ativo.isChecked) CatalogoDaMidiaNoAparelho.ativar(p.id)
+                aoCriar(p.id)
+            }
+            .show()
+    }
+
+    private fun pedirTexto(titulo: String, inicial: String, aoConfirmar: (String) -> Unit) {
+        val campo = android.widget.EditText(activity).apply {
+            setText(inicial)
+            isSingleLine = true
+            setSelection(inicial.length)
+        }
+        val caixa = FrameLayout(activity).apply {
+            setPadding(dp(20), dp(8), dp(20), 0)
+            addView(campo)
+        }
+        android.app.AlertDialog.Builder(activity)
+            .setTitle(titulo)
+            .setView(caixa)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("OK") { _, _ -> aoConfirmar(campo.text.toString()) }
+            .show()
+    }
+
+    private fun favoritarMarcados() {
+        if (marcados.isEmpty()) return
+        val favs = CatalogoDaMidiaNoAparelho.favoritos()
+        // Todos já favoritos: o botão desfaz; senão favorita todos.
+        val valor = !marcados.all { it in favs }
+        CatalogoDaMidiaNoAparelho.definirFavorito(marcados.toList(), valor)
+        Toast.makeText(activity, if (valor) "Favoritados: ${marcados.size}" else "Tirados dos favoritos: ${marcados.size}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun escolherProjetoParaMarcados(ancora: View) {
+        if (marcados.isEmpty()) return
+        val uris = marcados.toList()
+        val menu = android.widget.PopupMenu(activity, ancora)
+        val acoes = mutableMapOf<Int, () -> Unit>()
+        var id = 1
+        fun item(texto: String, acao: () -> Unit) {
+            menu.menu.add(0, id, id, texto)
+            acoes[id] = acao
+            id++
+        }
+        val atual = CatalogoDaMidiaNoAparelho.projeto(projetoFiltrado)
+        if (atual != null) {
+            item("Tirar de \"${atual.nome}\"") {
+                CatalogoDaMidiaNoAparelho.remover(atual.id, uris)
+                Toast.makeText(activity, "Tirados do projeto: ${uris.size}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        CatalogoDaMidiaNoAparelho.projetos().forEach { p ->
+            item("Adicionar a \"${p.nome}\"") {
+                CatalogoDaMidiaNoAparelho.adicionar(p.id, uris)
+                Toast.makeText(activity, "Adicionados a ${p.nome}: ${uris.size}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        item("＋ Novo projeto com estes…") {
+            criarProjeto(aoCriar = { novo -> CatalogoDaMidiaNoAparelho.adicionar(novo, uris) })
+        }
+        menu.setOnMenuItemClickListener { acoes[it.itemId]?.invoke(); true }
+        menu.show()
     }
 
     private fun margemInicio() = LinearLayout.LayoutParams(
@@ -289,11 +573,34 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
         botaoMaiores.background = if (maiores) fundoDeBotao("#14F5C518", "#3DF5C518") else fundoDeBotao("#22252E", "#2E323D")
         botaoMaiores.setTextColor(Color.parseColor(if (maiores) "#F5C518" else "#E8EAF0"))
         botaoExcluir.visibility = if (modoSelecao) View.VISIBLE else View.GONE
+        listOf(botaoFavoritarMarcados, botaoProjetoDosMarcados).forEach { b ->
+            b.visibility = if (modoSelecao) View.VISIBLE else View.GONE
+            b.background = fundoDeBotao("#22252E", "#2E323D")
+            b.setTextColor(Color.parseColor("#E8EAF0"))
+        }
+        botaoFavoritos.background = if (soFavoritos) fundoDeBotao("#14F5C518", "#3DF5C518") else fundoDeBotao("#22252E", "#2E323D")
+        botaoFavoritos.setTextColor(Color.parseColor(if (soFavoritos) "#F5C518" else "#E8EAF0"))
+        val projeto = CatalogoDaMidiaNoAparelho.projeto(projetoFiltrado)
+        botaoProjetos.text = when {
+            projeto != null -> "📁 ${projeto.nome}${if (projeto.ativo) " ●" else ""} ▾"
+            else -> CatalogoDaMidiaNoAparelho.projetoAtivo()?.let { "Projetos (ativo: ${it.nome}) ▾" } ?: "Projetos ▾"
+        }
+        botaoProjetos.background = if (projeto != null) fundoDeBotao("#14F5C518", "#3DF5C518") else fundoDeBotao("#22252E", "#2E323D")
+        botaoProjetos.setTextColor(Color.parseColor(if (projeto != null) "#F5C518" else "#E8EAF0"))
         botaoExcluir.background = fundoDeBotao("#1CFF6B6B", "#3DFF6B6B")
         botaoExcluir.setTextColor(Color.parseColor("#FF8F8F"))
         val n = marcados.size
         contagem.visibility = if (modoSelecao && n > 0) View.VISIBLE else View.GONE
         contagem.text = if (n == 1) "1 selecionado" else "$n selecionados"
+        botoesDeOrigem.forEach { (o, b) ->
+            val ativo = o == origem
+            b.setTextColor(Color.parseColor(if (ativo) "#191A1F" else "#B9BECB"))
+            b.background = if (ativo) {
+                GradientDrawable().apply { cornerRadius = dpf(14); setColor(Color.parseColor("#F5C518")) }
+            } else {
+                GradientDrawable().apply { cornerRadius = dpf(14); setStroke(dp(1), Color.parseColor("#2E323D")) }
+            }
+        }
         botoesDeFiltro.forEach { (f, b) ->
             val ativo = f == filtro
             b.setTextColor(Color.parseColor(if (ativo) "#E8EAF0" else "#8B91A1"))
@@ -315,24 +622,52 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
     }
 
     private fun aplicarFiltro(diferencial: Boolean = false) {
-        val antigos = visiveis
-        val novos = regras.filtrar(todos, filtro)
+        val projeto = CatalogoDaMidiaNoAparelho.projeto(projetoFiltrado)
+        if (projetoFiltrado != null && projeto == null) projetoFiltrado = null
+        val favoritos = if (soFavoritos) CatalogoDaMidiaNoAparelho.favoritos() else null
+        val novos = todos.filter { item ->
+            if (!regras.ehMidia(item)) return@filter false
+            val tipoOk = when (filtro) {
+                Filtro.TUDO -> true
+                Filtro.IMAGENS -> !regras.ehVideo(item)
+                Filtro.VIDEOS -> regras.ehVideo(item)
+            }
+            if (!tipoOk) return@filter false
+            // Dentro de um projeto, "Todas" inclui o que veio do aparelho e foi posto nele.
+            val origemOk = if (projeto != null && origem == OrigemDaMidiaNoVisualizadorDeMidia.TUDO) true else origem.aceita(item.categoria)
+            if (!origemOk) return@filter false
+            if (projeto != null && !projeto.contem(item.uri, item.instante, item.categoria)) return@filter false
+            if (favoritos != null && item.uri !in favoritos) return@filter false
+            if (busca.isNotBlank()) {
+                val r = CatalogoDaMidiaNoAparelho.registro(item.uri)
+                val rotulo = OrigemDaMidiaNoVisualizadorDeMidia.daChave(item.categoria.ifBlank { null }).rotulo
+                if (!RegrasDoCatalogoDaMidia.combina(busca, item.nome, r?.prompt.orEmpty(), r?.modelo.orEmpty(), r?.servico.orEmpty(), rotulo)) {
+                    return@filter false
+                }
+            }
+            true
+        }
         visiveis = novos
+        val linhasAntigas = linhas
+        linhas = montarLinhas(novos)
+        posicaoDaUri = linhas.withIndex().mapNotNull { (i, l) -> (l as? Linha.Item)?.let { it.item.uri to i } }.toMap()
         if (diferencial) {
             val primeiraVisivel = gerenciador.findFirstVisibleItemPosition()
-            val urisAntigas = antigos.map { it.uri }
-            val urisNovas = novos.map { it.uri }
+            val chavesAntigas = linhasAntigas.map(::chave)
+            val chavesNovas = linhas.map(::chave)
             androidx.recyclerview.widget.DiffUtil.calculateDiff(
                 object : androidx.recyclerview.widget.DiffUtil.Callback() {
-                    override fun getOldListSize(): Int = urisAntigas.size
-                    override fun getNewListSize(): Int = urisNovas.size
+                    override fun getOldListSize(): Int = chavesAntigas.size
+                    override fun getNewListSize(): Int = chavesNovas.size
                     override fun areItemsTheSame(antiga: Int, nova: Int): Boolean =
-                        urisAntigas[antiga] == urisNovas[nova]
+                        chavesAntigas[antiga] == chavesNovas[nova]
                     override fun areContentsTheSame(antiga: Int, nova: Int): Boolean =
-                        antigos[antiga] == novos[nova]
+                        linhasAntigas[antiga] == linhas[nova]
                 },
                 false,
             ).dispatchUpdatesTo(adaptador)
+            val urisAntigas = linhasAntigas.mapNotNull { (it as? Linha.Item)?.item?.uri }
+            val urisNovas = novos.map { it.uri }
             val regraAoVivo = AtualizacaoAoVivoDaGradeDoVisualizadorDeMidiaAoChegarArquivoNovo
             if (regraAoVivo.deveVoltarAoTopoAposInserir(primeiraVisivel, regraAoVivo.inseriuNoTopo(urisAntigas, urisNovas))) {
                 recycler.scrollToPosition(0)
@@ -341,13 +676,48 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             adaptador.notifyDataSetChanged()
         }
         atualizarBarra()
+        val aparelho = origem == OrigemDaMidiaNoVisualizadorDeMidia.APARELHO
         mostrarStatus(
             when {
-                todos.isEmpty() -> "Nenhuma mídia em ChromeBrothers."
-                cortados > 0 -> "Mostrando ${todos.size} de $totalEncontrado (mais recentes)."
-                else -> null
+                aparelho && !temPermissaoDoAparelho() ->
+                    "Para ver as fotos e vídeos do resto do aparelho, permita o acesso (toque em Aparelho de novo)."
+                aparelho && soAlgumasDoAparelho() ->
+                    "${contar(novos.size)} · só as fotos que você escolheu. Toque em Aparelho de novo para escolher outras ou permitir tudo."
+                novos.isEmpty() && aparelho -> "Nenhuma foto ou vídeo fora do ChromeBrothers."
+                novos.isEmpty() && busca.isNotBlank() -> "Nada encontrado para \"${busca.trim()}\"."
+                novos.isEmpty() && projeto != null ->
+                    "O projeto \"${projeto.nome}\" ainda está vazio. Selecione itens e use \"Projeto…\"" +
+                        if (projeto.ativo) ", ou gere, baixe ou exporte algo: entra aqui sozinho." else "."
+                novos.isEmpty() -> if (todos.isEmpty()) "Nenhuma mídia em ChromeBrothers." else "Nada aqui com esse filtro."
+                projeto != null && projeto.ativo ->
+                    "${contar(novos.size)} · projeto ativo: o que você gerar, baixar ou exportar entra aqui sozinho."
+                cortados > 0 -> "${contar(novos.size)} · a lista para nos $totalEncontrado mais recentes."
+                else -> contar(novos.size)
             },
         )
+    }
+
+    private fun contar(n: Int): String = if (n == 1) "1 item" else "$n itens"
+
+    private fun chave(l: Linha): String = when (l) {
+        is Linha.Cabecalho -> "#" + l.texto
+        is Linha.Item -> l.item.uri
+    }
+
+    /** Cabeçalho novo sempre que a seção de data muda (a lista já vem do mais recente ao mais antigo). */
+    private fun montarLinhas(itens: List<ItemDaPastaEscolhidaPeloComponente>): List<Linha> {
+        val agora = System.currentTimeMillis()
+        val resultado = ArrayList<Linha>(itens.size + 16)
+        var secaoAtual: String? = null
+        itens.forEach { item ->
+            val secao = RegrasDoCatalogoDaMidia.secaoDaData(item.instante, agora)
+            if (secao != secaoAtual) {
+                resultado += Linha.Cabecalho(secao)
+                secaoAtual = secao
+            }
+            resultado += Linha.Item(item)
+        }
+        return resultado
     }
 
     private fun ajustarColunas() {
@@ -391,7 +761,9 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
 
     private fun preCarregarTodas() {
         val lado = HtmlDoComponenteDoVisualizadorDeMidiaNaColecao.LADO_DA_MINIATURA_DA_GRADE
-        todos.forEach { item -> carregarSePreciso(item, lado) }
+        // Só o começo; as demais carregam quando a carta aparece na rolagem (aplicarFoto).
+        visiveis.take(LimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao.MINIATURAS_PRE_CARREGADAS)
+            .forEach { item -> carregarSePreciso(item, lado) }
     }
 
     private fun carregarSePreciso(item: ItemDaPastaEscolhidaPeloComponente, lado: Int) {
@@ -401,8 +773,8 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
 
     private fun notificarUri(uri: String?, carga: Any = CARGA_ESTADO) {
         if (uri == null) return
-        val pos = visiveis.indexOfFirst { it.uri == uri }
-        if (pos >= 0) adaptador.notifyItemChanged(pos, carga)
+        val pos = posicaoDaUri[uri] ?: return
+        adaptador.notifyItemChanged(pos, carga)
     }
 
     private fun semMiniatura(uri: String): String =
@@ -458,7 +830,7 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
 
         private fun itemDaCarta(): ItemDaPastaEscolhidaPeloComponente? {
             val pos = recycler.getChildAdapterPosition(carta)
-            return visiveis.getOrNull(pos)
+            return (linhas.getOrNull(pos) as? Linha.Item)?.item
         }
 
         override fun onTouch(v: View, ev: MotionEvent): Boolean {
@@ -486,7 +858,16 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
                 }
                 MotionEvent.ACTION_UP -> {
                     v.removeCallbacks(disparo)
-                    if (!moveu && !longoDisparou) itemDaCarta()?.let { tocar(it) }
+                    if (!moveu && !longoDisparou) {
+                        val item = itemDaCarta()
+                        val carta = v as? CartaQuadrada
+                        if (item != null && carta != null && !modoSelecao && carta.tocouNaEstrela(ev.x, ev.y)) {
+                            CatalogoDaMidiaNoAparelho.alternarFavorito(item.uri)
+                            notificarUri(item.uri)
+                        } else {
+                            item?.let { tocar(it) }
+                        }
+                    }
                 }
                 MotionEvent.ACTION_CANCEL -> v.removeCallbacks(disparo)
             }
@@ -498,10 +879,24 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
 
     private inner class Carta(val vista: CartaQuadrada) : RecyclerView.ViewHolder(vista)
 
-    private inner class Adaptador : RecyclerView.Adapter<Carta>() {
-        override fun getItemCount(): Int = visiveis.size
+    private inner class Cabecalho(val texto: TextView) : RecyclerView.ViewHolder(texto)
 
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Carta {
+    private inner class Adaptador : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+        override fun getItemCount(): Int = linhas.size
+
+        override fun getItemViewType(position: Int): Int = if (linhas[position] is Linha.Cabecalho) TIPO_CABECALHO else TIPO_CARTA
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+            if (viewType == TIPO_CABECALHO) {
+                val texto = TextView(activity).apply {
+                    setTextColor(Color.parseColor("#E8EAF0"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setPadding(dp(6), dp(14), dp(6), dp(4))
+                    layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                }
+                return Cabecalho(texto)
+            }
             val vista = CartaQuadrada(activity)
             vista.layoutParams = RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -511,22 +906,34 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             return Carta(vista)
         }
 
-        override fun onBindViewHolder(holder: Carta, position: Int) {
-            val item = visiveis[position]
-            holder.vista.nome.text = item.nome
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+            val linha = linhas[position]
+            if (holder is Cabecalho && linha is Linha.Cabecalho) {
+                holder.texto.text = linha.texto
+                return
+            }
+            if (holder !is Carta || linha !is Linha.Item) return
+            val item = linha.item
+            // Com prompt conhecido, a carta mostra o prompt (diz mais que o nome do arquivo).
+            holder.vista.nome.text = CatalogoDaMidiaNoAparelho.registro(item.uri)?.prompt?.takeIf { it.isNotBlank() } ?: item.nome
             holder.vista.play.visibility = if (regras.ehVideo(item)) View.VISIBLE else View.GONE
-            holder.vista.seloMcp.visibility =
-                if (MidiaGeradaViaMcpListadaNoVisualizadorDeMidiaDaColecao.ehDoMcp(item.uri)) View.VISIBLE else View.GONE
+            val selo = when (OrigemDaMidiaNoVisualizadorDeMidia.daChave(item.categoria.ifBlank { null })) {
+                OrigemDaMidiaNoVisualizadorDeMidia.GERADOS -> "MCP"
+                OrigemDaMidiaNoVisualizadorDeMidia.ESTUDIO -> "Estúdio"
+                else -> null
+            }
+            holder.vista.seloMcp.text = selo.orEmpty()
+            holder.vista.seloMcp.visibility = if (selo != null) View.VISIBLE else View.GONE
             aplicarFoto(holder, item)
             aplicarEstado(holder, item)
         }
 
-        override fun onBindViewHolder(holder: Carta, position: Int, payloads: MutableList<Any>) {
-            if (payloads.isEmpty()) {
+        override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+            if (payloads.isEmpty() || holder !is Carta) {
                 onBindViewHolder(holder, position)
                 return
             }
-            val item = visiveis[position]
+            val item = (linhas[position] as? Linha.Item)?.item ?: return
             if (payloads.contains(CARGA_FOTO)) aplicarFoto(holder, item)
             if (payloads.contains(CARGA_ESTADO)) aplicarEstado(holder, item)
         }
@@ -545,6 +952,7 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
                 emFoco = item.uri == uriEmFoco,
                 modoSelecao = modoSelecao,
                 marcada = marcada,
+                favorito = CatalogoDaMidiaNoAparelho.registro(item.uri)?.favorito == true,
             )
         }
     }
@@ -594,6 +1002,18 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         }
         private val moldura = GradientDrawable().apply { cornerRadius = dpf(12) }
+        private val estrela = TextView(contexto).apply {
+            gravity = Gravity.CENTER
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        }
+
+        /** Toque perto da estrela (com folga para o dedo) favorita em vez de abrir. */
+        fun tocouNaEstrela(x: Float, y: Float): Boolean {
+            if (estrela.visibility != View.VISIBLE) return false
+            val folga = dp(10)
+            return x >= estrela.left - folga && x <= estrela.right + folga && y >= estrela.top - folga && y <= estrela.bottom + folga
+        }
 
         init {
             background = GradientDrawable().apply {
@@ -624,6 +1044,13 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
                     topMargin = dp(6)
                 },
             )
+            addView(
+                estrela,
+                LayoutParams(dp(26), dp(26), Gravity.TOP or Gravity.START).apply {
+                    leftMargin = dp(4)
+                    topMargin = dp(4)
+                },
+            )
             foreground = moldura
         }
 
@@ -631,7 +1058,10 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             super.onMeasure(widthMeasureSpec, widthMeasureSpec)
         }
 
-        fun definirEstado(emFoco: Boolean, modoSelecao: Boolean, marcada: Boolean) {
+        fun definirEstado(emFoco: Boolean, modoSelecao: Boolean, marcada: Boolean, favorito: Boolean) {
+            estrela.visibility = if (modoSelecao) View.GONE else View.VISIBLE
+            estrela.text = if (favorito) "★" else "☆"
+            estrela.setTextColor(Color.parseColor(if (favorito) "#F5C518" else "#B3FFFFFF"))
             val destacada = emFoco || (modoSelecao && marcada)
             moldura.setStroke(if (destacada) dp(2) else 0, Color.parseColor("#F5C518"))
             marca.visibility = if (modoSelecao) View.VISIBLE else View.GONE
@@ -681,6 +1111,8 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
     companion object {
         private val CARGA_FOTO = Any()
         private val CARGA_ESTADO = Any()
+        private const val TIPO_CABECALHO = 1
+        private const val TIPO_CARTA = 2
         private val filaDeCarga = Executors.newFixedThreadPool(4)
 
         /**

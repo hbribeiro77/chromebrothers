@@ -44,6 +44,29 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
     private val jsonTipo = "application/json".toMediaType()
     @Volatile private var mcpSessionId: String = ""
     @Volatile private var rpcSeq: Int = 1
+    private val travaMcp = Any()
+
+    init {
+        // Quem aceita vídeo de referência, lido do último catálogo (o catálogo fica guardado por horas).
+        val guardado = prefsDoVideoDeReferencia().getString(CHAVE_DO_VIDEO_DE_REFERENCIA, null).orEmpty()
+        com.chromebrothers.navegador.regras.ReferenciaDeVideoNaGeracaoMcp.restaurarCatalogoDoHiggsfield(guardado)
+        android.util.Log.i(TAG, "video de referencia: guardado=${guardado.length} sessao=${sessao.temSessao()}")
+        if (guardado.isEmpty() && sessao.temSessao() && leituraDoVideoDeReferenciaIniciada.compareAndSet(false, true)) {
+            // Nunca lido (ex.: catálogo guardado antes desta regra existir): lê uma vez em segundo plano.
+            Thread {
+                // Token vencido: o 1º pedido leva 401 e renova; o 2º já passa.
+                runCatching { listarModelosDeVideoBruto() }
+                    .recoverCatching {
+                        Thread.sleep(1_500L)
+                        listarModelosDeVideoBruto()
+                    }
+                    .onFailure { android.util.Log.w(TAG, "video de referencia: leitura do catalogo falhou", it) }
+            }.apply { name = "higgsfield-video-de-referencia"; isDaemon = true }.start()
+        }
+    }
+
+    private fun prefsDoVideoDeReferencia() =
+        context.applicationContext.getSharedPreferences("higgsfield-video-de-referencia", Context.MODE_PRIVATE)
 
     fun ligarConta(activity: android.app.Activity, aoFim: (String?) -> Unit) {
         Thread {
@@ -72,6 +95,8 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
                             try {
                                 trocarCodigoPorToken(clientId, code, redirect, verifier)
                                 principal.post { aoFim(null) }
+                                // Conta ligada de novo: relê quem aceita vídeo de referência.
+                                runCatching { listarModelosDeVideoBruto() }
                             } catch (e: Exception) {
                                 principal.post { aoFim(e.message ?: "Falha no token.") }
                             }
@@ -391,6 +416,15 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
             pagina++
         }
         if (paginas.isEmpty()) error(mensagemSemCatalogo)
+        // As páginas brutas dizem quais modelos aceitam vídeo de referência (o mesclado perde isso).
+        if (tipo == "video") {
+            com.chromebrothers.navegador.regras.ReferenciaDeVideoNaGeracaoMcp.registrarCatalogoDoHiggsfield(paginas)
+            val mapa = com.chromebrothers.navegador.regras.ReferenciaDeVideoNaGeracaoMcp.catalogoDoHiggsfieldParaGuardar()
+            registrarDiag("video de referencia pelo catalogo: $mapa")
+            android.util.Log.i(TAG, "video de referencia pelo catalogo: ${mapa.take(600)}")
+            if (mapa.isEmpty()) android.util.Log.i(TAG, "video de referencia: pagina=${paginas.first().take(1500)}")
+            prefsDoVideoDeReferencia().edit().putString(CHAVE_DO_VIDEO_DE_REFERENCIA, mapa).apply()
+        }
         var mesclado = com.chromebrothers.navegador.regras.ListagemDeModelosDoHiggsfieldNoChat
             .mesclarPaginasDeCatalogo(paginas)
         if (tipo == "video") {
@@ -749,7 +783,7 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
     }
 
     private fun garantirSessaoMcp() {
-        refreshSePreciso()
+        renovarAntesDeIniciar()
         mcpSessionId = ""
         rpcSeq = 1
         val init = mcpJsonRpc(
@@ -954,7 +988,23 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
         }
     }
 
-    private fun refreshSePreciso() {
+    /**
+     * Uma renovação por vez para todos os clientes (chat, coleção, diagnóstico): duas renovações
+     * simultâneas com o mesmo refresh token podem fazer o servidor derrubar a sessão inteira.
+     * Quem chega depois e encontra o token já trocado não renova de novo.
+     */
+    private fun refreshSePreciso(tokenRecusado: String) = synchronized(TRAVA_DA_RENOVACAO) {
+        if (sessao.accessToken() != tokenRecusado) return@synchronized
+        renovarTokens()
+    }
+
+    /** Renovação preventiva do início de cada operação: pula se outra acabou de renovar. */
+    private fun renovarAntesDeIniciar() = synchronized(TRAVA_DA_RENOVACAO) {
+        if (System.currentTimeMillis() - ultimaRenovacaoEm < RENOVACAO_RECENTE_MS) return@synchronized
+        renovarTokens()
+    }
+
+    private fun renovarTokens() {
         val refresh = sessao.refreshToken()
         if (refresh.isBlank()) return
         val form = FormBody.Builder()
@@ -965,12 +1015,18 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
         val req = Request.Builder().url(TOKEN).post(form).build()
         runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return
+                if (!resp.isSuccessful) {
+                    val corpo = resp.body?.string().orEmpty().take(300)
+                    registrarDiag("renovacao recusada ${resp.code}: $corpo")
+                    android.util.Log.w(TAG, "renovacao do token recusada ${resp.code}: $corpo")
+                    return
+                }
                 val json = JSONObject(resp.body?.string().orEmpty())
                 val access = json.optString("access_token")
                 if (access.isNotBlank()) {
                     val novoRefresh = json.optString("refresh_token").ifBlank { refresh }
                     sessao.gravarTokens(access, novoRefresh, sessao.clientId())
+                    ultimaRenovacaoEm = System.currentTimeMillis()
                 }
             }
         }
@@ -1024,7 +1080,7 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
             val texto = resp.body?.string().orEmpty()
             registrarDiag("MCP ${resp.code} session=$mcpSessionId body=${texto.take(800)}")
             if (resp.code == 401) {
-                refreshSePreciso()
+                refreshSePreciso(tokenRecusado = token)
                 error("Sessão Higgsfield expirada. Ligue de novo na engrenagem.")
             }
             if (!resp.isSuccessful) error("MCP HTTP ${resp.code}: $texto")
@@ -1120,9 +1176,14 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
         return Base64.getUrlEncoder().withoutPadding().encodeToString(buf)
     }
 
-    private val travaMcp = Any()
 
     companion object {
+        private const val CHAVE_DO_VIDEO_DE_REFERENCIA = "aceita-video"
+        private val TRAVA_DA_RENOVACAO = Any()
+        @Volatile private var ultimaRenovacaoEm = 0L
+        private const val RENOVACAO_RECENTE_MS = 60_000L
+        /** Uma leitura por processo, mesmo com vários clientes (chat, coleção). */
+        private val leituraDoVideoDeReferenciaIniciada = java.util.concurrent.atomic.AtomicBoolean(false)
         private const val TAG = "HiggsfieldCB"
         private const val LIMITE_DE_PAGINAS_DO_CATALOGO = 20
         private const val TAMANHO_DA_PAGINA_DO_CATALOGO = 50

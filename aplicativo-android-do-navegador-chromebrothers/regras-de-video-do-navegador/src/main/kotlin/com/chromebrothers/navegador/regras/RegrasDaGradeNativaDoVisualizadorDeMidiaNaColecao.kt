@@ -12,7 +12,6 @@ object RegrasDaGradeNativaDoVisualizadorDeMidiaNaColecao {
         TUDO("tudo"),
         IMAGENS("imagens"),
         VIDEOS("videos"),
-        MCP("mcp"),
         ;
 
         companion object {
@@ -48,13 +47,14 @@ object RegrasDaGradeNativaDoVisualizadorDeMidiaNaColecao {
     fun filtrar(
         itens: List<ItemDaPastaEscolhidaPeloComponente>,
         filtro: Filtro,
+        origem: OrigemDaMidiaNoVisualizadorDeMidia = OrigemDaMidiaNoVisualizadorDeMidia.TUDO,
     ): List<ItemDaPastaEscolhidaPeloComponente> = itens.filter { item ->
         if (!ehMidia(item)) return@filter false
+        if (!origem.aceita(item.categoria)) return@filter false
         when (filtro) {
             Filtro.TUDO -> true
             Filtro.IMAGENS -> !ehVideo(item)
             Filtro.VIDEOS -> ehVideo(item)
-            Filtro.MCP -> MidiaGeradaViaMcpListadaNoVisualizadorDeMidiaDaColecao.ehDoMcp(item.uri)
         }
     }
 

@@ -232,7 +232,13 @@
     <string name="estudio_clipe_ilegivel">Não deu para ler esse vídeo.</string>
     <string name="estudio_da_galeria_do_aparelho">Da galeria do aparelho…</string>
     <string name="estudio_video_da_galeria">Vídeo da galeria</string>
+    <string name="levar_video_ao_estudio">Vídeo → Estúdio</string>
+    <string name="levar_trecho_ao_estudio">Trecho → Estúdio</string>
+    <string name="trecho_enviado_ao_estudio">Trecho enviado ao Estúdio (%1$d na fila)</string>
+    <string name="video_enviado_ao_estudio">Vídeo enviado ao Estúdio (%1$d na fila)</string>
+    <string name="abrir_no_estudio">Abrir no Estúdio</string>
     <string name="estudio_imagem_da_galeria">Imagem da galeria</string>
+    <string name="cancelar_arraste_fantasma">Soltar aqui cancela</string>
     <string name="estudio_capturar_quadro">Capturar quadro</string>
     <string name="estudio_quadro_salvar">Salvar na biblioteca</string>
     <string name="estudio_quadro_editar">Abrir no editor de imagem</string>
@@ -246,6 +252,11 @@
     <string name="estudio_titulo_do_video_exportado">Estúdio %1$s</string>
     <string name="estudio_video_exportado">Vídeo exportado. Está na gaveta, em Mídia.</string>
     <string name="estudio_exportacao_falhou">Não deu para exportar o vídeo.</string>
+    <string name="estudio_exportar_para">Exportar para…</string>
+    <string name="estudio_exportar_para_a_biblioteca">Biblioteca (gaveta Mídia)</string>
+    <string name="estudio_exportar_para_a_galeria">Galeria do aparelho</string>
+    <string name="estudio_guardando_na_galeria">Guardando na Galeria…</string>
+    <string name="estudio_video_exportado_na_galeria">Vídeo exportado para a Galeria (Filmes/ChromeBrothers).</string>
     <string name="estudio_video_com_clipes">Vídeo · %1$d clipe(s)</string>
     <string name="estudio_proporcao">Quadro: %1$s</string>
     <string name="estudio_voltar_ao_inicio">Voltar ao Estúdio</string>

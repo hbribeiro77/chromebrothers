@@ -339,6 +339,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
                 editarImagemVindaDaPagina(quadro)
                 mostrarPainelPorTrasDoEditorMaximizado()
             },
+            aoArrastarQuadro = { arquivo, miniatura, x, y -> aoArrastarQuadroDoEditorDeVideo?.invoke(arquivo, miniatura, x, y) },
         )
         suporte.addView(
             video.vista,
@@ -383,7 +384,17 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         suporte.visibility = if (temAlgo && !editorOcultoPorTrocaDeAba) View.VISIBLE else View.GONE
         if (suporte.visibility == View.VISIBLE) suporte.bringToFront()
         if (telaApareceu) telaDoEstudio?.atualizar()
+        aoCobrirAPagina?.invoke(cobreAPagina())
     }
+
+    /** O Estúdio (ou o editor na aba) ocupa a área da página agora. */
+    fun cobreAPagina(): Boolean = suporteDaAbaDoEditor?.visibility == View.VISIBLE
+
+    /**
+     * Avisa a Activity quando o Estúdio passa a cobrir (ou deixa de cobrir) a página: a superfície
+     * opaca da GeckoView fica na frente da SurfaceView da prévia de vídeo se continuar ligada.
+     */
+    var aoCobrirAPagina: ((Boolean) -> Unit)? = null
 
     /** Editor aberto pela tela do Estúdio em tela cheia: a gaveta (fechada) precisa aparecer por trás dele. */
     private fun mostrarPainelPorTrasDoEditorMaximizado() {
@@ -2674,6 +2685,17 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         return gravado != null
     }
 
+    /** A Activity cria o fantasma do quadro arrastado da prévia do editor de vídeo. */
+    var aoArrastarQuadroDoEditorDeVideo: ((File, android.graphics.Bitmap?, Float, Float) -> Unit)? = null
+
+    /** Quadro arrastado solto sobre a prévia (ou parado): o menu do quadro. */
+    fun mostrarMenuDoQuadroArrastadoNoEditorDeVideo(arquivo: File, xNaTela: Float, yNaTela: Float) {
+        editorDeVideo?.mostrarMenuDoQuadroArrastado(arquivo, xNaTela, yNaTela)
+    }
+
+    fun pontoSobreALinhaDoTempoDoEditorDeVideo(xNaTela: Float, yNaTela: Float): Boolean =
+        editorDeVideoRecebeEm(xNaTela, yNaTela)?.pontoSobreALinhaDoTempo(xNaTela, yNaTela) == true
+
     /** Vídeo arrastado do Visualizador/Galeria: entra pela uri (content:// não é copiado). */
     fun soltarVideoNoEditorDeVideo(uri: String, titulo: String, xNaTela: Float, yNaTela: Float): Boolean {
         val video = editorDeVideoRecebeEm(xNaTela, yNaTela) ?: return false
@@ -2684,12 +2706,12 @@ class PainelDaGavetaDaBibliotecaDeVideos(
      * "Enviar para o editor de vídeo" no menu do vídeo: abre o Estúdio e põe o vídeo no fim do
      * projeto aberto, ou num projeto novo. False se o editor de imagem ocupa a aba.
      */
-    fun enviarVideoParaOEditorDeVideo(uri: String, titulo: String): Boolean {
+    fun enviarVideoParaOEditorDeVideo(uri: String, titulo: String, trecho: Pair<Long, Long>? = null): Boolean {
         val video = editorDeVideo ?: return false
         if (editorNaAba || !abrirEstudio()) return false
         if (!video.estaAberto()) video.abrirNovo()
         sincronizarSuporteDaAba()
-        video.adicionarVideoNoFim(uri, titulo)
+        video.adicionarVideoNoFim(uri, titulo, trecho)
         return true
     }
 

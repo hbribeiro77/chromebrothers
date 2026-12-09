@@ -6,8 +6,9 @@ import kotlin.test.assertTrue
 
 class TesteDoLimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao {
     @Test
-    fun pastaVirtualCortaEmQuinhentos() {
-        val itens = (1..600).map { n ->
+    fun pastaVirtualCortaNoLimiteTotal() {
+        val total = LimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao.LIMITE_TOTAL + 100
+        val itens = (1..total).map { n ->
             ItemDaPastaEscolhidaPeloComponente(
                 nome = "f$n.jpg",
                 uri = "content://doc/$n",
@@ -18,10 +19,10 @@ class TesteDoLimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao {
         }
         val json = PastaVirtualDeMidiaDoChromeBrothersParaOComponenteDaColecao.montarListagem(itens)
         assertEquals(
-            LimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao.LIMITE,
+            LimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao.LIMITE_TOTAL,
             Regex("\"nome\":\"f\\d+\\.jpg\"").findAll(json).count(),
         )
         assertTrue(json.contains("\"cortados\":100"))
-        assertTrue(json.contains("\"totalEncontrado\":600"))
+        assertTrue(json.contains("\"totalEncontrado\":$total"))
     }
 }

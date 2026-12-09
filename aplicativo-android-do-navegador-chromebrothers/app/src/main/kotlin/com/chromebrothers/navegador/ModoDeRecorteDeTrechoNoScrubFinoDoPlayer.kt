@@ -27,6 +27,8 @@ class ModoDeRecorteDeTrechoNoScrubFinoDoPlayer(
     private val estaTocando: () -> Boolean,
     /** Posição real do player (para parar o "ver trecho" em cima do fim). */
     private val obterPosicaoDoPlayerMs: () -> Long = obterPosicaoMs,
+    /** "Levar ao Estúdio": com trecho marcado, só ele; sem marcas, o vídeo inteiro. */
+    private val aoLevarAoEstudio: ((arquivo: String, inicioMs: Long?, fimMs: Long?) -> Unit)? = null,
 ) {
     private val regra = RecorteDeTrechoDeVideo
     private val principal = Handler(Looper.getMainLooper())
@@ -42,6 +44,7 @@ class ModoDeRecorteDeTrechoNoScrubFinoDoPlayer(
     private val botaoVer: Button = painel.findViewById(R.id.botao_ver_trecho_do_recorte_do_scrub_fino_do_player_de_video)
     private val botaoSalvar: Button = painel.findViewById(R.id.botao_salvar_recorte_do_scrub_fino_do_player_de_video)
     private val botaoFechar: Button = painel.findViewById(R.id.botao_fechar_recorte_do_scrub_fino_do_player_de_video)
+    private val botaoEstudio: Button = painel.findViewById(R.id.botao_levar_ao_estudio_do_recorte_do_scrub_fino_do_player_de_video)
 
     private var arquivo: String? = null
     private var tamanhoDoArquivo = -1L
@@ -80,7 +83,8 @@ class ModoDeRecorteDeTrechoNoScrubFinoDoPlayer(
     }
 
     init {
-        listOf(botaoInicio, botaoFim, botaoVer, botaoSalvar, botaoFechar).forEach {
+        botaoEstudio.visibility = if (aoLevarAoEstudio != null) View.VISIBLE else View.GONE
+        listOf(botaoInicio, botaoFim, botaoVer, botaoSalvar, botaoEstudio, botaoFechar).forEach {
             it.backgroundTintList = null
             it.stateListAnimator = null
         }
@@ -90,6 +94,7 @@ class ModoDeRecorteDeTrechoNoScrubFinoDoPlayer(
         botaoVer.setOnClickListener { verTrecho() }
         botaoSalvar.setOnClickListener { pedirNomeESalvar() }
         botaoFechar.setOnClickListener { fechar() }
+        botaoEstudio.setOnClickListener { levarAoEstudio() }
         barra.aoEscolherTempo = { ms ->
             fimDoTrechoEmExibicao = null
             seekParaMs(ms)
@@ -221,6 +226,34 @@ class ModoDeRecorteDeTrechoNoScrubFinoDoPlayer(
         }
     }
 
+    private fun levarAoEstudio() {
+        val origem = arquivo ?: return
+        val enviar = aoLevarAoEstudio ?: return
+        val a = inicioMs
+        val b = fimMs
+        if (a != null || b != null) {
+            // Marcou algo: só vale o trecho completo (o vídeo inteiro é sem marca nenhuma).
+            val trecho = regra.trechoValido(a ?: return avisarTrechoIncompleto(), b ?: return avisarTrechoIncompleto(), obterDuracaoMs())
+                ?: run {
+                    Toast.makeText(activity, "O trecho precisa ter pelo menos meio segundo.", Toast.LENGTH_SHORT).show()
+                    return
+                }
+            fimDoTrechoEmExibicao = null
+            enviar(origem, trecho.first, trecho.second)
+            // Pronto para o próximo trecho: marcas zeradas, o vídeo segue de onde está.
+            inicioMs = null
+            fimMs = null
+            atualizar()
+        } else {
+            enviar(origem, null, null)
+        }
+        botaoEstudio.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+    }
+
+    private fun avisarTrechoIncompleto() {
+        Toast.makeText(activity, "Marque o início e o fim (ou desmarque tudo para levar o vídeo inteiro).", Toast.LENGTH_SHORT).show()
+    }
+
     private fun salvar(origem: String, inicio: Long, fim: Long, nome: String) {
         salvando = true
         progressoDoSalvamento = 0
@@ -266,9 +299,13 @@ class ModoDeRecorteDeTrechoNoScrubFinoDoPlayer(
         val temTrecho = a != null && b != null && regra.trechoValido(a, b, duracao) != null
         botaoVer.isEnabled = temTrecho && !salvando
         botaoSalvar.isEnabled = temTrecho && !salvando
+        botaoEstudio.text = activity.getString(
+            if (a != null || b != null) R.string.levar_trecho_ao_estudio else R.string.levar_video_ao_estudio,
+        )
+        botaoEstudio.isEnabled = !salvando && ((a == null && b == null) || temTrecho)
         botaoInicio.isEnabled = !salvando
         botaoFim.isEnabled = !salvando
-        listOf(botaoVer, botaoSalvar, botaoInicio, botaoFim).forEach { it.alpha = if (it.isEnabled) 1f else 0.4f }
+        listOf(botaoVer, botaoSalvar, botaoEstudio, botaoInicio, botaoFim).forEach { it.alpha = if (it.isEnabled) 1f else 0.4f }
         resumo.text = when {
             salvando -> "Salvando recorte… $progressoDoSalvamento%"
             a == null && b == null -> "Mova o vídeo e marque o início e o fim do trecho." +

@@ -23,6 +23,8 @@ object PastaVirtualDeMidiaDoChromeBrothersParaOComponenteDaColecao {
             mime = arquivo.mime,
             pasta = false,
             tamanho = arquivo.tamanho.coerceAtLeast(0L),
+            categoria = arquivo.categoria,
+            instante = arquivo.instante,
         )
 
     fun montarListagem(itens: List<ItemDaPastaEscolhidaPeloComponente>): String =
@@ -30,6 +32,6 @@ object PastaVirtualDeMidiaDoChromeBrothersParaOComponenteDaColecao {
             nomePasta = NOME,
             uriPasta = URI,
             itens = itens,
-            limiteDeItens = LimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao.LIMITE,
+            limiteDeItens = LimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao.LIMITE_TOTAL,
         )
 }

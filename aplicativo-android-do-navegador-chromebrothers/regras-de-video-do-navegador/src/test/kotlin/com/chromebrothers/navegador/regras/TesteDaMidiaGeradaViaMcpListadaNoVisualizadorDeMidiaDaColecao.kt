@@ -68,16 +68,11 @@ class TesteDaMidiaGeradaViaMcpListadaNoVisualizadorDeMidiaDaColecao {
     }
 
     @Test
-    fun filtroMcpPegaSoArquivosDasPastasDoMcp() {
+    fun ehDoMcpPegaSoArquivosDasPastasDoMcp() {
         assertTrue(regra.ehDoMcp("file:/data/app/files/biblioteca-de-videos-higgsfield/a.mp4"))
         assertFalse(regra.ehDoMcp("content://media/external/images/media/9"))
-        val itens = listOf(
-            ItemDaPastaEscolhidaPeloComponente("a.mp4", "file:/x/biblioteca-de-videos-higgsfield/a.mp4", "video/mp4", false, 1),
-            ItemDaPastaEscolhidaPeloComponente("b.jpg", "content://x/b.jpg", "image/jpeg", false, 1),
-        )
-        val regras = RegrasDaGradeNativaDoVisualizadorDeMidiaNaColecao
-        assertEquals(listOf("a.mp4"), regras.filtrar(itens, Filtro.MCP).map { it.nome })
-        assertEquals(Filtro.MCP, Filtro.daChave("mcp"))
+        // O antigo filtro "MCP" virou a origem "Gerados"; a chave velha cai em "Tudo".
+        assertEquals(Filtro.TUDO, Filtro.daChave("mcp"))
     }
 
     @Test

@@ -425,7 +425,10 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                     pedidoJson = bruto,
                     aoCard = { json -> entregarGeracaoMcpAoHtml(json) },
                     aoTerminarCard = { activity.runOnUiThread { aoTerminarGeracaoDeImagemViaMcp?.invoke() } },
-                )
+                ).also { resposta ->
+                    CatalogoDaMidiaNoAparelho.iniciar(activity)
+                    CatalogoDaMidiaNoAparelho.lembrarDestinoDosCards(resposta, projetoDoPedido(bruto))
+                }
             } catch (e: Exception) {
                 respostas.erro(e.message ?: "Não foi possível iniciar a geração.")
             }
@@ -465,6 +468,81 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
             return servico.removerCardDeImagem(id.orEmpty().trim())
         }
 
+        // ---- catálogo: projeto e favorito direto dos geradores ----
+
+        /** Projetos para o seletor "Projeto" do gerador; [ativo] já vem escolhido. */
+        @JavascriptInterface
+        fun listarProjetosDeMidia(): String {
+            CatalogoDaMidiaNoAparelho.iniciar(activity)
+            val arr = org.json.JSONArray()
+            CatalogoDaMidiaNoAparelho.projetos().forEach { p ->
+                arr.put(org.json.JSONObject().put("id", p.id).put("nome", p.nome).put("ativo", p.ativo))
+            }
+            return org.json.JSONObject()
+                .put("ok", true)
+                .put("ativo", CatalogoDaMidiaNoAparelho.projetoAtivo()?.id ?: "")
+                .put("projetos", arr)
+                .toString()
+        }
+
+        /** Favorito e projetos de um arquivo (para a estrela e o 📁 do card). */
+        @JavascriptInterface
+        fun estadoDaMidia(uri: String?): String {
+            CatalogoDaMidiaNoAparelho.iniciar(activity)
+            val alvo = uri.orEmpty().trim()
+            val nomes = org.json.JSONArray()
+            projetosDoArquivo(alvo).forEach { nomes.put(it.nome) }
+            return org.json.JSONObject()
+                .put("ok", true)
+                .put("favorito", CatalogoDaMidiaNoAparelho.registro(alvo)?.favorito == true)
+                .put("projetos", nomes)
+                .toString()
+        }
+
+        @JavascriptInterface
+        fun alternarFavoritoDaMidia(uri: String?): String {
+            CatalogoDaMidiaNoAparelho.iniciar(activity)
+            val alvo = uri.orEmpty().trim()
+            if (alvo.isEmpty()) return com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Sem arquivo.")
+            val agora = CatalogoDaMidiaNoAparelho.alternarFavorito(alvo)
+            return org.json.JSONObject().put("ok", true).put("favorito", agora).toString()
+        }
+
+        /** Caixa nativa com os projetos; ao escolher, avisa o HTML ([window.__chromebrothersMidiaMudou]). */
+        @JavascriptInterface
+        fun escolherProjetoDaMidia(uri: String?): String {
+            CatalogoDaMidiaNoAparelho.iniciar(activity)
+            val alvo = uri.orEmpty().trim()
+            if (alvo.isEmpty()) return com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Sem arquivo.")
+            activity.runOnUiThread {
+                if (encerrada || activity.isDestroyed) return@runOnUiThread
+                val marcados = projetosDoArquivo(alvo).map { it.id }.toSet()
+                EscolhaDeProjetoDeMidia.escolher(activity, "Pôr em qual projeto?", marcados) { id ->
+                    CatalogoDaMidiaNoAparelho.adicionar(id, listOf(alvo))
+                    executarNaPaginaDaColecao(
+                        "window.__chromebrothersMidiaMudou && window.__chromebrothersMidiaMudou(" + org.json.JSONObject.quote(alvo) + ")",
+                    )
+                    executarNaPaginaDaColecao("window.__chromebrothersProjetosMudaram && window.__chromebrothersProjetosMudaram()")
+                }
+            }
+            return """{"ok":true}"""
+        }
+
+        /** "＋ Novo projeto…" do seletor do gerador: cria e devolve o id para o HTML escolher. */
+        @JavascriptInterface
+        fun criarProjetoDeMidia(): String {
+            CatalogoDaMidiaNoAparelho.iniciar(activity)
+            activity.runOnUiThread {
+                if (encerrada || activity.isDestroyed) return@runOnUiThread
+                EscolhaDeProjetoDeMidia.criar(activity, sugerirAtivo = true) { id ->
+                    executarNaPaginaDaColecao(
+                        "window.__chromebrothersProjetosMudaram && window.__chromebrothersProjetosMudaram(" + org.json.JSONObject.quote(id) + ")",
+                    )
+                }
+            }
+            return """{"ok":true}"""
+        }
+
         @JavascriptInterface
         fun gerarVideosMcp(pedidoJson: String?): String {
             val respostas = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
@@ -480,7 +558,10 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                     pedidoJson = bruto,
                     aoCard = { json -> entregarGeracaoMcpAoHtml(json) },
                     aoTerminarCard = { activity.runOnUiThread { aoTerminarGeracaoDeImagemViaMcp?.invoke() } },
-                )
+                ).also { resposta ->
+                    CatalogoDaMidiaNoAparelho.iniciar(activity)
+                    CatalogoDaMidiaNoAparelho.lembrarDestinoDosCards(resposta, projetoDoPedido(bruto))
+                }
             } catch (e: Exception) {
                 respostas.erro(e.message ?: "Não foi possível iniciar a geração de vídeo.")
             }
@@ -560,7 +641,7 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                     id.orEmpty().trim(),
                     aoCard = { json -> entregarGeracaoMcpAoHtml(json) },
                     aoTerminarCard = { activity.runOnUiThread { aoTerminarGeracaoDeImagemViaMcp?.invoke() } },
-                )
+                ).also { resposta -> CatalogoDaMidiaNoAparelho.herdarDestino(resposta) }
             } catch (e: Exception) {
                 respostas.erro(e.message ?: "Não foi possível tentar de novo.")
             }
@@ -575,7 +656,7 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                     id.orEmpty().trim(),
                     aoCard = { json -> entregarGeracaoMcpAoHtml(json) },
                     aoTerminarCard = { activity.runOnUiThread { aoTerminarGeracaoDeImagemViaMcp?.invoke() } },
-                )
+                ).also { resposta -> CatalogoDaMidiaNoAparelho.herdarDestino(resposta) }
             } catch (e: Exception) {
                 respostas.erro(e.message ?: "Não foi possível tentar de novo.")
             }
@@ -1104,7 +1185,25 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
             org.json.JSONObject.quote(json) + ")")
     }
 
+    /** Projeto escolhido no pedido do gerador: id, "" = nenhum, null = gerador antigo (sem seletor). */
+    private fun projetoDoPedido(pedidoJson: String): String? =
+        runCatching { org.json.JSONObject(pedidoJson) }.getOrNull()
+            ?.takeIf { it.has("projeto") }
+            ?.optString("projeto")
+            ?.trim()
+
+    /** Projetos que contêm o arquivo (à mão ou por ter nascido no período ativo). */
+    private fun projetosDoArquivo(uri: String): List<com.chromebrothers.navegador.regras.ProjetoDeMidia> {
+        if (uri.isBlank()) return emptyList()
+        val instante = runCatching { File(java.net.URI(uri)).lastModified() }.getOrDefault(0L)
+        return CatalogoDaMidiaNoAparelho.projetos().filter {
+            it.contem(uri, instante, com.chromebrothers.navegador.regras.OrigemDaMidiaNoVisualizadorDeMidia.GERADOS.chave)
+        }
+    }
+
     private fun entregarGeracaoMcpAoHtml(json: String) {
+        // Card pronto: aplica o projeto escolhido no pedido (mesmo com o gerador fechado).
+        runCatching { CatalogoDaMidiaNoAparelho.aoAtualizarCard(json) }
         executarNaPaginaDaColecao("window.__chromebrothersGeracaoMcp && window.__chromebrothersGeracaoMcp(" +
             org.json.JSONObject.quote(json) + ")")
     }

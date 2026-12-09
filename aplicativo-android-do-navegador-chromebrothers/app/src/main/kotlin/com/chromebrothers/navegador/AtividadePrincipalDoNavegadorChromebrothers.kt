@@ -487,7 +487,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         LeituraDePastaEscolhidaPeloComponenteDaColecaoNoAparelho(this)
     }
     private val leituraDaPastaVirtualDeMidiaDoChromeBrothers by lazy {
-        LeituraDaPastaVirtualDeMidiaDoChromeBrothersNoAparelho(contentResolver) { listarMidiasGeradasViaMcp() }
+        LeituraDaPastaVirtualDeMidiaDoChromeBrothersNoAparelho(contentResolver) {
+            LeituraDasMidiasInternasDoAplicativoParaOVisualizador(this).listar()
+        }
     }
     private val geradorDeMiniaturasDaGradeDoVisualizador by lazy {
         GeradorDeMiniaturasDaGradeDoVisualizadorDeMidiaComCacheEmDisco(this)
@@ -2031,6 +2033,14 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         painelDaBibliotecaDeVideos.aoIniciarArrasteDaBiblioteca = { estado, bitmap ->
             iniciarArrasteVisualDaBiblioteca(estado, bitmap)
         }
+        painelDaBibliotecaDeVideos.aoArrastarQuadroDoEditorDeVideo = { arquivo, miniatura, x, y ->
+            // Mesmo fantasma da coleção: chat, página, MCP, Visualizador, camadas, X de cancelar.
+            iniciarFantasmaDoArrasteDeImagemDoComponenteComMiniatura(Uri.fromFile(arquivo).toString(), x, y, miniatura)
+            if (fantasmaDoArrasteDeImagemDoComponente != null) {
+                arrasteDoQuadroDoEditorDeVideo = arquivo
+                atualizarFantasmaDoArrasteDeImagemDoComponente(x, y)
+            }
+        }
         painelDaBibliotecaDeVideos.aoAbrirComponentesDoEditor = {
             abrirComponentesPeloChromeDoEditorDeImagem()
         }
@@ -2104,6 +2114,14 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         // Editor de imagem numa aba do navegador (restaurado) ou em tela cheia (maximizado).
         painelDaBibliotecaDeVideos.ligarAbaDoEditor(findViewById(R.id.area_visivel_das_paginas))
         painelDaBibliotecaDeVideos.aoEntrarNaAbaDoEditor = { garantirAbaDoEditor() }
+        // A página da aba Estúdio sai de cena enquanto o Estúdio a cobre: a superfície da
+        // GeckoView, opaca, passaria na frente da prévia do editor de vídeo.
+        painelDaBibliotecaDeVideos.aoCobrirAPagina = { cobre ->
+            paginas[gestao.idDaAbaAtiva]?.webView?.let { visor ->
+                val desejada = if (cobre) View.GONE else View.VISIBLE
+                if (visor.visibility != desejada) visor.visibility = desejada
+            }
+        }
         painelDaBibliotecaDeVideos.aoSairDaAbaDoEditor = { idDaAbaDoEditor?.let { fecharAba(it) } }
         aplicarModoImersivo()
         findViewById<ImageButton>(R.id.botao_fechar_janela_de_login).setOnClickListener {
@@ -2272,6 +2290,25 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         registro?.medir("reativar aba") { reativarSessaoDaAbaVisivelAposRetorno() }
             ?: reativarSessaoDaAbaVisivelAposRetorno()
         aplicarModoImersivo()
+        receberEnviosDoPlayerParaOEstudio()
+    }
+
+    /** Trechos que o player em tela cheia mandou ao Estúdio: entram, na ordem, no fim do projeto. */
+    private fun receberEnviosDoPlayerParaOEstudio() {
+        if (!::painelDaBibliotecaDeVideos.isInitialized) return
+        val envios = FilaDeEnviosDoPlayerParaOEstudio.retirarTodos()
+        if (envios.isEmpty()) return
+        // Depois do retorno se assentar (aba reativada, layout pronto), como um toque no menu.
+        areaVisivel.post {
+            val falhou = envios.filterNot { envio ->
+                painelDaBibliotecaDeVideos.enviarVideoParaOEditorDeVideo(envio.uri, envio.titulo, envio.trecho)
+            }
+            if (falhou.isNotEmpty()) {
+                // Editor de imagem ocupando a aba: os envios esperam a próxima volta.
+                falhou.forEach { FilaDeEnviosDoPlayerParaOEstudio.enfileirar(it) }
+                Toast.makeText(this, R.string.estudio_feche_o_editor_de_imagem, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -3918,6 +3955,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
     }
 
+    private fun paginaTapadaPeloEstudio(): Boolean =
+        ::painelDaBibliotecaDeVideos.isInitialized && painelDaBibliotecaDeVideos.cobreAPagina()
+
     private fun concluirMostrarAba(id: Long) {
         val idAnterior = gestao.idDaAbaAtiva
         val focoChrome = focoDoTecladoNoChromeNativo()
@@ -3944,7 +3984,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 pagina.webView.recriarSuperficieDeDesenho()
             }
             // Sem coverUntilFirstPaint na troca: aba já pintada não dispara first paint e fica tapada.
-            pagina.webView.visibility = if (visivel) View.VISIBLE else View.GONE
+            pagina.webView.visibility = if (visivel && !paginaTapadaPeloEstudio()) View.VISIBLE else View.GONE
             if (visivel) pagina.webView.onResume() else pagina.webView.onPause()
         }
         val pagina = paginas[id] ?: return
@@ -8984,6 +9024,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 }
             }
         }.start()
+        bolinhaDeCancelarDoArraste.mostrar()
         atualizarArrasteVisualDaBiblioteca(ultimoXDoToqueNaTela, ultimoYDoToqueNaTela)
     }
 
@@ -9004,10 +9045,26 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 painelDaBibliotecaDeVideos.indicarSolturaNoEditorDeVideo(xNaTela, yNaTela, estado)
         } == true
         atualizarCorDoMaisDoFantasmaDaBiblioteca(xNaTela, yNaTela)
+        if (bolinhaDeCancelarDoArraste.atualizar(xNaTela, yNaTela)) {
+            maisDoFantasmaDaBiblioteca?.setTextColor(corMaisArrasteNeutro)
+        }
     }
 
     /** Pairando sobre o editor de vídeo do Estúdio (soltar ali põe o clipe na linha do tempo). */
     private var sobreOEditorDeVideoNoArraste = false
+
+    /** X no alto da tela durante qualquer arraste fantasma: soltar ali cancela. */
+    private val bolinhaDeCancelarDoArraste by lazy {
+        BolinhaDeCancelarDoArrasteFantasma(
+            this,
+            raiz = { findViewById(R.id.raiz_do_navegador) },
+            topoDaAreaNaTela = {
+                val loc = IntArray(2)
+                areaVisivel.getLocationOnScreen(loc)
+                loc[1]
+            },
+        )
+    }
 
     /** Camada do editor pairando/solta sobre o próprio editor: não é destino (soltar ali cancela). */
     private fun camadaDoEditorSobreOEditor(xNaTela: Float, yNaTela: Float): Boolean =
@@ -9023,6 +9080,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val coords = if (sobreOEditor) null else coordenadasLocaisNaPaginaAtiva(xNaTela, yNaTela)
         var adiarRestaurarParaColar = false
         try {
+            if (bolinhaDeCancelarDoArraste.estaSobre(xNaTela, yNaTela)) return
             if (estado != null && soltouSobreOChat(xNaTela, yNaTela)) {
                 if (estado.tipo == "image") {
                     anexarAoChatPeloArrasteDoFantasma(
@@ -9332,6 +9390,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     }
 
     private fun encerrarFantasmaDaBiblioteca(restaurarBloqueioDaGaveta: Boolean = true) {
+        if (fantasmaDoArrasteDaBiblioteca != null) bolinhaDeCancelarDoArraste.esconder()
         limparEstadoDoPairarAbaNoArrasteDoFantasma()
         sobreOEditorDeVideoNoArraste = false
         if (::painelDaBibliotecaDeVideos.isInitialized) painelDaBibliotecaDeVideos.limparSolturaNoEditorDeVideo()
@@ -9519,6 +9578,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         posicionarFantasmaDoArrasteDeImagemSobODedo(capa, xNaTela, yNaTela)
         capa.post { posicionarFantasmaDoArrasteDeImagemSobODedo(capa, ultimoXDoArrasteDoComponente, ultimoYDoArrasteDoComponente) }
         capa.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        bolinhaDeCancelarDoArraste.mostrar()
         fantasmaNaZonaDeCancelar = false
         // Com o editor aberto o Visualizador continua sólido: é a zona de cancelar (+ amarelo).
         if (::painelDaColecao.isInitialized &&
@@ -9690,6 +9750,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     /** Bitmap da carta tocada na grade nativa (já em memória) para o fantasma nascer com a foto. */
     private var miniaturaJaCarregada: Bitmap? = null
 
+    /** O fantasma é o quadro tirado da prévia do editor de vídeo (arquivo no cache). */
+    private var arrasteDoQuadroDoEditorDeVideo: java.io.File? = null
+
     /** O fantasma leva um vídeo (Visualizador/Galeria): só a linha do tempo do editor de vídeo recebe. */
     private var arrasteDoComponenteEhVideo = false
 
@@ -9808,6 +9871,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         considerarTrocaDeAbaPorPairarFantasma(xNaTela, yNaTela)
         sondarEditavelProximoNaPaginaParaArrasteDoComponente(xNaTela, yNaTela)
         atualizarCorDoMaisDoFantasmaDoArraste(xNaTela, yNaTela)
+        if (bolinhaDeCancelarDoArraste.atualizar(xNaTela, yNaTela)) {
+            maisDoFantasmaDoArrasteDeImagemDoComponente?.setTextColor(corMaisArrasteNeutro)
+        }
     }
 
     /**
@@ -10022,7 +10088,14 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 yNaTela,
                 podeReceber = !(::painelDaColecao.isInitialized && painelDaColecao.pontoSobreAlgumaJanelaDaColecao(xNaTela, yNaTela)) &&
                     com.chromebrothers.navegador.regras.AberturaDeMidiaLocalDoComponenteDaColecao
-                        .esquemaAceito(uriDoArrasteDeImagemDoComponente.orEmpty()),
+                        .esquemaAceito(uriDoArrasteDeImagemDoComponente.orEmpty()) &&
+                    // O quadro da prévia só marca inserção na linha do tempo (na prévia abre o menu).
+                    (arrasteDoQuadroDoEditorDeVideo == null ||
+                        painelDaBibliotecaDeVideos.pontoSobreALinhaDoTempoDoEditorDeVideo(xNaTela, yNaTela)),
+            ) || (
+            arrasteDoQuadroDoEditorDeVideo != null && ::painelDaBibliotecaDeVideos.isInitialized &&
+                !(::painelDaColecao.isInitialized && painelDaColecao.pontoSobreAlgumaJanelaDaColecao(xNaTela, yNaTela)) &&
+                painelDaBibliotecaDeVideos.pontoSobreOEditorDeVideo(xNaTela, yNaTela)
             )
         if (arrasteDoComponenteEhVideo) {
             // Vídeo só tem um destino: a linha do tempo do editor de vídeo.
@@ -10189,6 +10262,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     }
 
     private fun encerrarFantasmaDoArrasteDeImagemDoComponente(limparDestaqueDaCarta: Boolean = true) {
+        if (fantasmaDoArrasteDeImagemDoComponente != null) bolinhaDeCancelarDoArraste.esconder()
         sobreOEditorDeVideoNoArraste = false
         if (::painelDaBibliotecaDeVideos.isInitialized) painelDaBibliotecaDeVideos.limparSolturaNoEditorDeVideo()
         // Sem destino decidido (cancelou, erro, menu): o visor de onde o fantasma saiu volta.
@@ -10211,6 +10285,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         uriDoArrasteDeImagemDoComponente = null
         arrasteDoComponenteEhVideo = false
         menuDoVideoPendenteDoArraste = null
+        arrasteDoQuadroDoEditorDeVideo = null
         tamanhoDoFantasmaDoArrastePx = 0
         bytesProntosParaColarNoSoltar = null
         bytesProntosSaoMiniatura = false
@@ -10255,6 +10330,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val regras = com.chromebrothers.navegador.regras.AberturaDeMidiaLocalDoComponenteDaColecao
         val ehVideo = arrasteDoComponenteEhVideo
         val menuDoVideo = menuDoVideoPendenteDoArraste
+        val quadroDoEditor = arrasteDoQuadroDoEditorDeVideo
+        // Soltou na bolinha do X: cancela sem destino nenhum.
+        if (bolinhaDeCancelarDoArraste.estaSobre(xNaTela, yNaTela)) {
+            runOnUiThread {
+                encerrarFantasmaDoArrasteDeImagemDoComponente()
+                restaurarColecaoAposArrasteDoComponente()
+            }
+            return regras.mensagemOk("camada", "cancelado")
+        }
         // Preferir URI cheia guardada no fantasma; senão tirar ?cb_thumb= da grade.
         val uriCheia = uriDoArrasteDeImagemDoComponente
             ?.takeIf { it.isNotBlank() }
@@ -10274,6 +10358,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     encerrarFantasmaDoArrasteDeImagemDoComponente(limparDestaqueDaCarta = false)
                     restaurarColecaoAposArrasteDoComponente()
                     when {
+                        quadroDoEditor != null -> painelDaBibliotecaDeVideos.mostrarMenuDoQuadroArrastadoNoEditorDeVideo(quadroDoEditor, xNaTela, yNaTela)
                         menuDoVideo != null -> menuDoVideo()
                         ehVideo -> mostrarMenuDoVideoDaGradeDoVisualizador(uriCheia) { abrirVideoDoComponenteNoPlayer(uriCheia) }
                         else -> mostrarOpcoesDaMidiaDoComponenteNoToqueLongo(uriCheia)
@@ -10304,6 +10389,17 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 // Galeria/site (content://, http): copia para a pasta do Estúdio antes (o projeto guarda o arquivo).
                 val sobreJanelaDaColecao = ::painelDaColecao.isInitialized &&
                     painelDaColecao.pontoSobreAlgumaJanelaDaColecao(xNaTela, yNaTela)
+                // Quadro da prévia solto de volta no editor, fora da linha do tempo: menu do quadro.
+                if (quadroDoEditor != null && !sobreJanelaDaColecao &&
+                    painelDaBibliotecaDeVideos.pontoSobreOEditorDeVideo(xNaTela, yNaTela) &&
+                    !painelDaBibliotecaDeVideos.pontoSobreALinhaDoTempoDoEditorDeVideo(xNaTela, yNaTela)
+                ) {
+                    encerrarFantasmaDoArrasteDeImagemDoComponente()
+                    restaurarColecaoAposArrasteDoComponente()
+                    painelDaBibliotecaDeVideos.mostrarMenuDoQuadroArrastadoNoEditorDeVideo(quadroDoEditor, xNaTela, yNaTela)
+                    foiProEditorDeVideo = true
+                    return@runOnUiThread
+                }
                 if (ehVideo) {
                     // Vídeo: entra na linha do tempo pela própria uri; fora do editor, cancela.
                     val sobreOEditor = !sobreJanelaDaColecao && painelDaBibliotecaDeVideos.pontoSobreOEditorDeVideo(xNaTela, yNaTela)
@@ -11068,7 +11164,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             try {
                 val itens = runCatching { leituraDaPastaVirtualDeMidiaDoChromeBrothers.listarExibidos() }
                     .getOrDefault(emptyList())
-                itens.filter { !it.pasta }.forEach { item ->
+                // Só o começo da lista do ChromeBrothers: o resto (e o "Aparelho") carrega quando a carta aparece.
+                val aparelho = com.chromebrothers.navegador.regras.OrigemDaMidiaNoVisualizadorDeMidia.APARELHO.chave
+                itens.filter { !it.pasta && it.categoria != aparelho }
+                    .take(2 * com.chromebrothers.navegador.regras.LimiteDeItensExibidosNoVisualizadorDeMidiaNaColecao.MINIATURAS_PRE_CARREGADAS)
+                    .forEach { item ->
                     pool.execute {
                         GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador.aquecerNaMemoria(
                             geradorDeMiniaturasDaGradeDoVisualizador,
@@ -11135,7 +11235,12 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         PainelDoArmazenamentoDoAplicativo(
             activity = this,
             medicao = MedicaoELimpezaDoArmazenamentoDoAplicativo(this),
-            listarMidias = { listarMidiasGeradasViaMcp() },
+            // Tudo das pastas internas (não só os 40 recentes da biblioteca): é o que ocupa espaço.
+            listarMidias = {
+                LeituraDasMidiasInternasDoAplicativoParaOVisualizador(this).listar()
+                    .filter { com.chromebrothers.navegador.regras.MidiaGeradaViaMcpListadaNoVisualizadorDeMidiaDaColecao.ehDoMcp(it.uri) }
+                    .sortedByDescending { it.instante }
+            },
             excluirMidias = { uris ->
                 val json = uris.joinToString(",", "[", "]") { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" }
                 excluirArquivosDoVisualizadorDeMidia(json)
@@ -11184,23 +11289,6 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val (resposta, bibliotecasMudaram) = ExclusaoDaMidiaComLimpezaDasBibliotecas.excluir(this, urisJson)
         if (bibliotecasMudaram) runOnUiThread { sincronizarBibliotecaDeVideos() }
         return resposta
-    }
-
-    /** Lê as bibliotecas do disco (chamado fora da thread principal). */
-    private fun listarMidiasGeradasViaMcp(): List<com.chromebrothers.navegador.regras.ArquivoDeMidiaSalvoNaGaveta> {
-        val regra = com.chromebrothers.navegador.regras.MidiaGeradaViaMcpListadaNoVisualizadorDeMidiaDaColecao
-        val imagens = runCatching {
-            GravacaoDaBibliotecaDeImagensCapturadasNoArmazenamentoDoAplicativo(this).carregar().listar()
-        }.getOrDefault(emptyList())
-        val videos = runCatching {
-            GravacaoDaBibliotecaDeVideosNoArmazenamentoDoAplicativo(this).carregar().listar()
-        }.getOrDefault(emptyList())
-        return regra.listar(
-            imagens = imagens,
-            videos = videos,
-            pastaDasImagens = File(filesDir, regra.PASTA_DAS_IMAGENS).absolutePath,
-            tamanhoDoArquivo = { caminho -> File(caminho).takeIf { it.isFile }?.length() ?: -1L },
-        )
     }
 
     private val avisoDeMidiaNovaNoAparelho = Runnable { atualizarVisualizadorDeMidiaComArquivosDoChromeBrothers() }

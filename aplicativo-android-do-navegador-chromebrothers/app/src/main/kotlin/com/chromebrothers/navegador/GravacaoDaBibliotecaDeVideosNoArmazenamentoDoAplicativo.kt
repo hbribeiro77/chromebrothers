@@ -54,6 +54,8 @@ class GravacaoDaBibliotecaDeVideosNoArmazenamentoDoAplicativo(
 
     fun gravar(biblioteca: BibliotecaDeVideosDoNavegador) {
         pasta.mkdirs()
+        // A biblioteca apara em 40: o catálogo guarda prompt/modelo/favorito antes de o item sumir daqui.
+        pasta.parentFile?.let { filesDir -> runCatching { CatalogoDaMidiaNoAparelho.absorverVideos(filesDir, biblioteca.listar()) } }
         val array = JSONArray()
         biblioteca.listar().forEach { item ->
             array.put(

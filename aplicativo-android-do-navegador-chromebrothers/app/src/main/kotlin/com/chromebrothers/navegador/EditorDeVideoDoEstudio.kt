@@ -2,6 +2,7 @@ package com.chromebrothers.navegador
 
 import android.app.Activity
 import android.app.Dialog
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -11,6 +12,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.Gravity
 import android.view.SurfaceView
 import android.view.View
@@ -32,9 +34,11 @@ import androidx.media3.transformer.CompositionPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.chromebrothers.navegador.regras.ClipeDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
+import com.chromebrothers.navegador.regras.MovimentoDaMidiaGeradaParaAGaleria
 import com.chromebrothers.navegador.regras.OrigemDaMidiaNaBibliotecaDoNavegador
 import com.chromebrothers.navegador.regras.ProjetoDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.ProporcaoDoVideoDoEstudio
+import com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,6 +62,8 @@ class EditorDeVideoDoEstudio(
     private val aoGuardarQuadro: (Bitmap) -> Boolean,
     /** Capturar quadro › Editar: o editor de imagem fica com o bitmap. */
     private val aoEditarQuadro: (Bitmap) -> Unit,
+    /** Toque longo na prévia: o quadro (arquivo no cache) começa um arraste fantasma sob o dedo. */
+    private val aoArrastarQuadro: (arquivo: File, miniatura: Bitmap?, xNaTela: Float, yNaTela: Float) -> Unit,
 ) {
     private val d = activity.resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
@@ -84,9 +90,10 @@ class EditorDeVideoDoEstudio(
     private val botaoDesfazer = botaoDeIcone(R.drawable.icone_estudio_desfazer, R.string.estudio_desfazer) { desfazer() }
     private val botaoRefazer = botaoDeIcone(R.drawable.icone_estudio_refazer, R.string.estudio_refazer) { refazer() }
     private val botaoProporcao = botaoDeTexto("") { escolherProporcao(it) }
-    private val botaoExportar = botaoDeTexto(activity.getString(R.string.estudio_exportar_video), destaque = true) { exportar() }
+    private val botaoExportar = botaoDeTexto(activity.getString(R.string.estudio_exportar_video), destaque = true) { escolherDestinoDaExportacao() }
     private val moldura = AspectRatioFrameLayout(activity)
-    private val superficie = SurfaceView(activity)
+    /** Trocada a cada player novo (ver [trocarSuperficie]). */
+    private var superficie = SurfaceView(activity)
     private val textoVazio = TextView(activity)
     private val botaoTocar = botaoDeIcone(R.drawable.icone_de_reproduzir_do_player_de_video, R.string.estudio_tocar) { alternarReproducao() }
     private val tempo = TextView(activity)
@@ -104,7 +111,7 @@ class EditorDeVideoDoEstudio(
             }
 
             override fun aoNavegar(ms: Long) {
-                player?.seekTo(ms)
+                pedirSeekDoArraste(ms)
                 atualizarTempo()
             }
 
@@ -179,6 +186,7 @@ class EditorDeVideoDoEstudio(
 
     private fun criarPlayer() {
         if (player != null) return
+        trocarSuperficie()
         val p = CompositionPlayer.Builder(activity).build()
         p.setVideoSurfaceView(superficie)
         p.addListener(object : Player.Listener {
@@ -198,16 +206,114 @@ class EditorDeVideoDoEstudio(
 
             override fun onPlayerError(error: PlaybackException) {
                 android.util.Log.w("EstudioVideo", "prévia falhou: ${error.errorCodeName}", error)
-                Toast.makeText(activity, R.string.estudio_previa_falhou, Toast.LENGTH_LONG).show()
+                // Fora do aviso do próprio player: soltar/criar aqui dentro é reentrância.
+                principal.post { recuperarPrevia() }
             }
         })
         player = p
+    }
+
+    // ---- seeks do arraste na linha do tempo ----
+
+    /**
+     * Arrastar a agulha gerava um seek a cada ~8 ms; o processamento de quadros do Media3 se perde
+     * nessa rajada (NoSuchElementException no ExternalTextureManager) e o player cai. No máximo um
+     * seek a cada [INTERVALO_DO_SEEK_DO_ARRASTE_MS], sempre para a posição mais recente.
+     */
+    private var seekPendenteMs: Long? = null
+    private var ultimoSeekDoArrasteEm = 0L
+    private val aplicarSeekPendente = Runnable { executarSeekPendente() }
+
+    private fun pedirSeekDoArraste(ms: Long) {
+        seekPendenteMs = ms
+        val espera = INTERVALO_DO_SEEK_DO_ARRASTE_MS - (android.os.SystemClock.uptimeMillis() - ultimoSeekDoArrasteEm)
+        principal.removeCallbacks(aplicarSeekPendente)
+        if (espera <= 0) executarSeekPendente() else principal.postDelayed(aplicarSeekPendente, espera)
+    }
+
+    private fun executarSeekPendente() {
+        val ms = seekPendenteMs ?: return
+        seekPendenteMs = null
+        ultimoSeekDoArrasteEm = android.os.SystemClock.uptimeMillis()
+        player?.seekTo(ms)
+    }
+
+    // ---- recuperação da prévia ----
+
+    private var falhasRecentes = 0
+    private var primeiraFalhaRecenteEm = 0L
+
+    /**
+     * O player caiu (quase sempre o processamento de quadros do Media3): monta outro na mesma
+     * posição, sem alarde. Só avisa se cair de novo e de novo em pouco tempo.
+     */
+    private fun recuperarPrevia() {
+        if (!estaAberto()) return
+        val agora = android.os.SystemClock.uptimeMillis()
+        if (agora - primeiraFalhaRecenteEm > JANELA_DAS_FALHAS_MS) {
+            primeiraFalhaRecenteEm = agora
+            falhasRecentes = 0
+        }
+        falhasRecentes++
+        principal.removeCallbacks(aplicarSeekPendente)
+        seekPendenteMs = null
+        soltarPlayer()
+        if (falhasRecentes > MAXIMO_DE_RECUPERACOES) {
+            Toast.makeText(activity, R.string.estudio_previa_falhou, Toast.LENGTH_LONG).show()
+            // Player solto: a próxima mudança no projeto (ou reabrir) tenta de novo.
+            return
+        }
+        criarPlayer()
+        reconstruirPrevia(linha.posicaoMs)
     }
 
     private fun soltarPlayer() {
         principal.removeCallbacks(acompanhamento)
         player?.release()
         player = null
+        botaoTocar.setImageResource(R.drawable.icone_de_reproduzir_do_player_de_video)
+    }
+
+    /**
+     * O CompositionPlayer só liga a saída de vídeo a uma superfície que nasce depois dele; uma
+     * superfície já pronta, ou recriada (app em segundo plano e de volta), fica sem quadros:
+     * prévia preta e o play anda sem imagem. Cada player novo ganha uma SurfaceView nova,
+     * cuja superfície nasce no próximo layout, já com a composição montada.
+     */
+    private fun trocarSuperficie() {
+        val antiga = superficie
+        antiga.holder.removeCallback(vigiaDaSuperficie)
+        val indice = moldura.indexOfChild(antiga)
+        val nova = SurfaceView(activity).apply { visibility = antiga.visibility }
+        if (indice >= 0) {
+            moldura.removeViewAt(indice)
+            moldura.addView(nova, indice, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        nova.holder.addCallback(vigiaDaSuperficie)
+        superficie = nova
+    }
+
+    /** A superfície sumiu (segundo plano, troca de aba): solta o player e monta de novo na volta. */
+    private var playerSoltoPelaSuperficie = false
+
+    private val vigiaDaSuperficie = object : android.view.SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+            if (!playerSoltoPelaSuperficie || !estaAberto()) return
+            principal.post {
+                if (!playerSoltoPelaSuperficie || !estaAberto() || player != null) return@post
+                playerSoltoPelaSuperficie = false
+                criarPlayer()
+                reconstruirPrevia(linha.posicaoMs)
+            }
+        }
+
+        override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+        override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+            if (player == null) return
+            soltarPlayer()
+            playerSoltoPelaSuperficie = true
+        }
     }
 
     private val acompanhamento = object : Runnable {
@@ -226,6 +332,8 @@ class EditorDeVideoDoEstudio(
     }
 
     private fun alternarReproducao() {
+        // Player solto depois de falhas seguidas: o play tenta montar de novo.
+        if (player == null && projeto.clipes.isNotEmpty()) reconstruirPrevia(linha.posicaoMs)
         val p = player ?: return
         if (projeto.clipes.isEmpty()) return
         if (p.isPlaying) {
@@ -274,6 +382,10 @@ class EditorDeVideoDoEstudio(
     }
 
     private fun reconstruirPrevia(posicaoMs: Long) {
+        if (player == null && estaAberto()) {
+            playerSoltoPelaSuperficie = false
+            criarPlayer()
+        }
         val p = player ?: return
         val composicao = MontagemDaComposicaoDoProjetoDeVideo.montar(projeto)
         textoVazio.visibility = if (composicao == null) View.VISIBLE else View.GONE
@@ -368,7 +480,17 @@ class EditorDeVideoDoEstudio(
 
     // ---- adicionar clipe ----
 
-    private data class Candidato(val uri: String, val titulo: String, val miniatura: File?, val ehImagem: Boolean = false)
+    private data class Candidato(
+        val uri: String,
+        val titulo: String,
+        val miniatura: File?,
+        val ehImagem: Boolean = false,
+        /** Trecho da fonte (tesoura do player); null = o vídeo inteiro. */
+        val trecho: Pair<Long, Long>? = null,
+    )
+
+    /** [adicionarClipe] com este índice: no fim do projeto como ele estiver na hora de inserir. */
+    private val NO_FIM = Int.MAX_VALUE
 
     private fun candidatos(): List<Candidato> {
         val gravacao = GravacaoDaBibliotecaDeVideosNoArmazenamentoDoAplicativo(activity)
@@ -538,8 +660,11 @@ class EditorDeVideoDoEstudio(
                     uri = c.uri,
                     titulo = c.titulo,
                     duracaoDaFonteMs = info.first,
-                    inicioMs = 0,
-                    fimMs = info.first,
+                    inicioMs = c.trecho?.first?.coerceIn(0L, info.first - E.DURACAO_MINIMA_MS) ?: 0L,
+                    fimMs = c.trecho?.second?.coerceIn(
+                        (c.trecho.first + E.DURACAO_MINIMA_MS).coerceAtMost(info.first),
+                        info.first,
+                    ) ?: info.first,
                     largura = info.second,
                     altura = info.third,
                 )
@@ -566,7 +691,7 @@ class EditorDeVideoDoEstudio(
 
     /** Sem [indice]: depois do clipe alvo (ou no fim). */
     private fun inserirClipe(clipe: ClipeDoProjetoDeVideo, indice: Int?) {
-        val lugar = indice ?: alvo()?.plus(1) ?: projeto.clipes.size
+        val lugar = indice?.takeIf { it != NO_FIM } ?: if (indice == NO_FIM) projeto.clipes.size else alvo()?.plus(1) ?: projeto.clipes.size
         val novo = E.inserir(projeto, clipe, lugar)
         val i = lugar.coerceIn(0, novo.clipes.lastIndex)
         aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i), selecionar = i)
@@ -611,14 +736,98 @@ class EditorDeVideoDoEstudio(
     }
 
     /** "Enviar para o editor de vídeo": o vídeo entra no fim do projeto. */
-    fun adicionarVideoNoFim(uri: String, titulo: String) {
+    fun adicionarVideoNoFim(uri: String, titulo: String, trecho: Pair<Long, Long>? = null) {
         if (!estaAberto() || uri.isBlank()) return
-        adicionarClipe(Candidato(uri, titulo, null), projeto.clipes.size)
+        // Índice resolvido na hora de inserir: vários envios seguidos entram na ordem em que chegaram.
+        adicionarClipe(Candidato(uri, titulo, null, trecho = trecho), NO_FIM)
     }
 
     // ---- exportar ----
 
-    private fun exportar() {
+    private fun escolherDestinoDaExportacao() {
+        if (projeto.clipes.isEmpty() || exportacao.exportando()) return
+        val dialogo = Dialog(activity)
+        val caixa = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(20), dp(24), dp(12))
+            background = GradientDrawable().apply {
+                cornerRadius = 16f * d
+                setColor(Color.parseColor("#1C2028"))
+            }
+        }
+        caixa.addView(
+            TextView(activity).apply {
+                setText(R.string.estudio_exportar_para)
+                setTextColor(Color.parseColor("#F4F7FB"))
+                textSize = 18f
+                setPadding(0, 0, 0, dp(10))
+            },
+        )
+        val parametros = {
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
+        }
+        // Marcações do Visualizador de mídia: projeto (padrão = o ativo) e favorito.
+        CatalogoDaMidiaNoAparelho.iniciar(activity)
+        var projetoEscolhido: String? = CatalogoDaMidiaNoAparelho.projetoAtivo()?.id
+        val botaoDoProjeto = botaoDeTexto("") {}
+        fun mostrarProjeto() {
+            val nome = projetoEscolhido?.let { CatalogoDaMidiaNoAparelho.projeto(it)?.nome } ?: "Nenhum"
+            botaoDoProjeto.text = "📁 Projeto: $nome ▾"
+        }
+        botaoDoProjeto.setOnClickListener { ancora ->
+            val projetos = CatalogoDaMidiaNoAparelho.projetos()
+            val menu = PopupMenu(activity, ancora)
+            menu.menu.add(0, 0, 0, "Nenhum")
+            projetos.forEachIndexed { i, p -> menu.menu.add(0, i + 1, i + 1, p.nome + if (p.ativo) "  ● ativo" else "") }
+            menu.menu.add(0, projetos.size + 1, projetos.size + 1, "＋ Novo projeto…")
+            menu.setOnMenuItemClickListener { item ->
+                when (val i = item.itemId) {
+                    0 -> { projetoEscolhido = null; mostrarProjeto() }
+                    in 1..projetos.size -> { projetoEscolhido = projetos[i - 1].id; mostrarProjeto() }
+                    else -> EscolhaDeProjetoDeMidia.criar(activity, sugerirAtivo = false) { id ->
+                        projetoEscolhido = id
+                        mostrarProjeto()
+                    }
+                }
+                true
+            }
+            menu.show()
+        }
+        mostrarProjeto()
+        caixa.addView(botaoDoProjeto, parametros())
+        val favorito = android.widget.CheckBox(activity).apply {
+            text = "★ Marcar como favorito"
+            setTextColor(Color.parseColor("#F4F7FB"))
+            buttonTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#8AB4F8"))
+        }
+        caixa.addView(favorito, parametros().apply { bottomMargin = dp(12) })
+        caixa.addView(
+            botaoDeTexto(activity.getString(R.string.estudio_exportar_para_a_biblioteca), destaque = true) {
+                dialogo.dismiss()
+                exportar(paraAGaleria = false, projetoId = projetoEscolhido, favorito = favorito.isChecked)
+            },
+            parametros(),
+        )
+        caixa.addView(
+            botaoDeTexto(activity.getString(R.string.estudio_exportar_para_a_galeria), destaque = true) {
+                dialogo.dismiss()
+                exportar(paraAGaleria = true, projetoId = projetoEscolhido, favorito = favorito.isChecked)
+            },
+            parametros(),
+        )
+        caixa.addView(
+            botaoDeTexto(activity.getString(R.string.cancelar_caixa_do_editor)) { dialogo.dismiss() },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.END
+                topMargin = dp(4)
+            },
+        )
+        dialogo.setContentView(caixa)
+        dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialogo.show()
+    }
+
+    private fun exportar(paraAGaleria: Boolean, projetoId: String?, favorito: Boolean) {
         if (projeto.clipes.isEmpty() || exportacao.exportando()) return
         player?.pause()
         val dialogo = Dialog(activity)
@@ -671,15 +880,32 @@ class EditorDeVideoDoEstudio(
                     }
                     return@exportar
                 }
-                texto.setText(R.string.estudio_guardando_na_biblioteca)
+                texto.setText(if (paraAGaleria) R.string.estudio_guardando_na_galeria else R.string.estudio_guardando_na_biblioteca)
                 trabalho.execute {
-                    val guardado = GravacaoDaMidiaGeradaPeloHiggsfieldNaBibliotecaDoChromebrothers(activity)
-                        .guardarVideoDoArquivo(arquivo, nome, OrigemDaMidiaNaBibliotecaDoNavegador.ESTUDIO)
+                    val uri: String? = if (paraAGaleria) {
+                        val publicado = runCatching { publicarNaGaleria(arquivo, nome) }.getOrNull()
+                        arquivo.delete()
+                        publicado
+                    } else {
+                        GravacaoDaMidiaGeradaPeloHiggsfieldNaBibliotecaDoChromebrothers(activity)
+                            .guardarVideoDoArquivo(arquivo, nome, OrigemDaMidiaNaBibliotecaDoNavegador.ESTUDIO)
+                            ?.let { RespostaJsonDaPonteDeGeracaoMcp.fileUrlDeCaminho(it.caminhoArquivo) }
+                    }
+                    val guardado = uri != null
+                    if (uri != null) {
+                        CatalogoDaMidiaNoAparelho.iniciar(activity)
+                        CatalogoDaMidiaNoAparelho.destinar(uri, projetoId)
+                        if (favorito) CatalogoDaMidiaNoAparelho.definirFavorito(listOf(uri), true)
+                    }
                     principal.post {
                         dialogo.dismiss()
                         Toast.makeText(
                             activity,
-                            if (guardado != null) R.string.estudio_video_exportado else R.string.estudio_exportacao_falhou,
+                            when {
+                                !guardado -> R.string.estudio_exportacao_falhou
+                                paraAGaleria -> R.string.estudio_video_exportado_na_galeria
+                                else -> R.string.estudio_video_exportado
+                            },
                             Toast.LENGTH_LONG,
                         ).show()
                     }
@@ -687,6 +913,40 @@ class EditorDeVideoDoEstudio(
             },
         )
     }
+
+    /** Copia o vídeo exportado para Movies/ChromeBrothers (Galeria do aparelho). Fora da thread principal. */
+    private fun publicarNaGaleria(arquivo: File, nome: String): String {
+        if (!arquivo.isFile || arquivo.length() <= 0L) error("exportação vazia")
+        val resolvedor = activity.contentResolver
+        val valores = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, nomeDoArquivoNaGaleria(nome))
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, MovimentoDaMidiaGeradaParaAGaleria.PASTA_DOS_VIDEOS)
+            put(MediaStore.MediaColumns.DATE_TAKEN, System.currentTimeMillis())
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val colecao = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val destino = resolvedor.insert(colecao, valores) ?: error("sem destino na Galeria")
+        try {
+            resolvedor.openOutputStream(destino)?.use { saida ->
+                arquivo.inputStream().use { it.copyTo(saida, 256 * 1024) }
+            } ?: error("sem saída na Galeria")
+            valores.clear()
+            valores.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolvedor.update(destino, valores, null, null)
+        } catch (e: Exception) {
+            runCatching { resolvedor.delete(destino, null, null) }
+            throw e
+        }
+        // O Visualizador lista pela coleção "external" — mesma forma de URI para o catálogo casar.
+        return android.content.ContentUris.withAppendedId(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            android.content.ContentUris.parseId(destino),
+        ).toString()
+    }
+
+    private fun nomeDoArquivoNaGaleria(titulo: String): String =
+        titulo.replace(Regex("""[\\/:*?"<>|]"""), "-").replace(Regex("""\s+"""), " ").trim().ifBlank { "Estudio" } + ".mp4"
 
     // ---- interface ----
 
@@ -745,7 +1005,9 @@ class EditorDeVideoDoEstudio(
         textoVazio.textSize = 15f
         textoVazio.gravity = Gravity.CENTER
         previa.addView(textoVazio, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        previa.setOnClickListener { alternarReproducao() }
+        // Toque: tocar/pausar. Toque longo: o quadro vira arraste fantasma.
+        previa.setOnTouchListener(ToqueNaPrevia())
+        vistaDaPrevia = previa
         vista.addView(previa, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val controles = LinearLayout(activity).apply {
@@ -911,78 +1173,162 @@ class EditorDeVideoDoEstudio(
         return nome.substringBeforeLast('.').ifBlank { nome }
     }
 
-    // ---- capturar quadro ----
+    // ---- capturar quadro (botão e toque longo na prévia) ----
 
     private enum class DestinoDoQuadro { SALVAR, EDITAR, CONGELAR }
+
+    /** Vista da prévia: âncora do menu do quadro. */
+    private var vistaDaPrevia: View? = null
 
     private fun escolherCapturaDeQuadro(ancora: View) {
         if (projeto.clipes.isEmpty()) return
         player?.pause()
+        val msGlobal = linha.posicaoMs
+        mostrarMenuDoQuadro(ancora, comCancelar = false) { destino ->
+            trabalho.execute {
+                val arquivo = capturarQuadroEmArquivo(msGlobal)
+                principal.post { agirComQuadro(destino, arquivo, msGlobal) }
+            }
+        }
+    }
+
+    private fun mostrarMenuDoQuadro(
+        ancora: View,
+        comCancelar: Boolean,
+        aoFechar: () -> Unit = {},
+        aoEscolher: (DestinoDoQuadro) -> Unit,
+    ) {
         val menu = PopupMenu(activity, ancora)
+        menu.setOnDismissListener { aoFechar() }
         menu.menu.add(0, 0, 0, R.string.estudio_quadro_salvar)
         menu.menu.add(0, 1, 1, R.string.estudio_quadro_editar)
         menu.menu.add(0, 2, 2, R.string.estudio_quadro_congelar)
+        if (comCancelar) menu.menu.add(0, 3, 3, R.string.cancelar_caixa_do_editor)
         menu.setOnMenuItemClickListener { item ->
-            capturarQuadro(DestinoDoQuadro.entries[item.itemId])
+            DestinoDoQuadro.entries.getOrNull(item.itemId)?.let(aoEscolher)
             true
         }
         menu.show()
     }
 
-    /** Quadro sob a agulha, na resolução do arquivo (clipe de imagem: a própria imagem). */
-    private fun capturarQuadro(destino: DestinoDoQuadro) {
-        val msGlobal = linha.posicaoMs
-        val pos = E.localizar(projeto, msGlobal) ?: return
+    /**
+     * Quadro sob [msGlobal] gravado em JPEG no cache. Clipe de imagem: a própria imagem. Vídeo: o que
+     * a prévia está mostrando (cópia dos pixels da superfície), para a captura ser exatamente a imagem
+     * vista — reler o arquivo pelo "quadro mais próximo" pode cair do outro lado de um corte de cena.
+     * Sem prévia utilizável, lê do arquivo. Roda fora da thread principal; null se não deu.
+     */
+    private fun capturarQuadroEmArquivo(msGlobal: Long): File? {
+        val pos = E.localizar(projeto, msGlobal) ?: return null
         val clipe = projeto.clipes[pos.indice]
-        trabalho.execute {
-            val bmp = runCatching {
-                if (clipe.ehImagem) {
-                    BitmapFactory.decodeFile(Uri.parse(clipe.uri).path.orEmpty())
-                } else {
-                    val r = MediaMetadataRetriever()
-                    try {
-                        abrirFonte(r, clipe.uri)
-                        r.getFrameAtTime(pos.msNaFonte * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
-                    } finally {
-                        runCatching { r.release() }
-                    }
-                }
-            }.getOrNull()
-            // Congelar: o quadro vira arquivo do Estúdio (o projeto guarda a uri).
-            val arquivo = if (bmp != null && destino == DestinoDoQuadro.CONGELAR) {
-                runCatching {
-                    val pasta = File(activity.filesDir, "midia-do-estudio").apply { mkdirs() }
-                    File(pasta, "quadro-${System.currentTimeMillis()}.jpg").also { f ->
-                        f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-                    }
-                }.getOrNull()
+        val bmp = runCatching {
+            if (clipe.ehImagem) {
+                BitmapFactory.decodeFile(Uri.parse(clipe.uri).path.orEmpty())
             } else {
-                null
+                copiarQuadroDaPrevia(msGlobal) ?: lerQuadroDoArquivo(clipe.uri, pos.msNaFonte)
             }
-            principal.post {
-                if (bmp == null || (destino == DestinoDoQuadro.CONGELAR && arquivo == null)) {
+        }.getOrNull() ?: return null
+        return try {
+            val pasta = File(activity.cacheDir, "quadros-do-estudio").apply { mkdirs() }
+            pasta.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }?.forEach { it.delete() }
+            File(pasta, "quadro-${System.currentTimeMillis()}.jpg").also { f ->
+                f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /** Pixels da superfície da prévia, se ela está parada em [msGlobal]. Bloqueia a thread de trabalho até 1,5 s. */
+    private fun copiarQuadroDaPrevia(msGlobal: Long): Bitmap? {
+        val pronto = java.util.concurrent.CountDownLatch(1)
+        var resultado: Bitmap? = null
+        principal.post {
+            val sv = superficie
+            val p = player
+            val ret = sv.holder.surfaceFrame
+            if (p == null || playerSoltoPelaSuperficie || !sv.holder.surface.isValid || ret.width() <= 0 || ret.height() <= 0 ||
+                kotlin.math.abs(linha.posicaoMs - msGlobal) > 50L
+            ) {
+                pronto.countDown()
+                return@post
+            }
+            val bmp = Bitmap.createBitmap(ret.width(), ret.height(), Bitmap.Config.ARGB_8888)
+            runCatching {
+                android.view.PixelCopy.request(sv, bmp, { codigo ->
+                    if (codigo == android.view.PixelCopy.SUCCESS) resultado = bmp else bmp.recycle()
+                    pronto.countDown()
+                }, principal)
+            }.onFailure {
+                bmp.recycle()
+                pronto.countDown()
+            }
+        }
+        pronto.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        return resultado?.takeUnless { quadroTodoPreto(it) }
+    }
+
+    /** Prévia ainda sem imagem (superfície recém-criada) sai preta: aí vale mais ler do arquivo. */
+    private fun quadroTodoPreto(bmp: Bitmap): Boolean {
+        val passoX = (bmp.width / 16).coerceAtLeast(1)
+        val passoY = (bmp.height / 16).coerceAtLeast(1)
+        for (y in passoY / 2 until bmp.height step passoY) {
+            for (x in passoX / 2 until bmp.width step passoX) {
+                val c = bmp.getPixel(x, y)
+                if (Color.red(c) + Color.green(c) + Color.blue(c) > 24) return false
+            }
+        }
+        bmp.recycle()
+        return true
+    }
+
+    private fun lerQuadroDoArquivo(uri: String, msNaFonte: Long): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            abrirFonte(r, uri)
+            r.getFrameAtTime(msNaFonte * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    private fun agirComQuadro(destino: DestinoDoQuadro, arquivo: File?, msGlobal: Long) {
+        if (arquivo == null || !arquivo.isFile) {
+            Toast.makeText(activity, R.string.estudio_quadro_falhou, Toast.LENGTH_LONG).show()
+            return
+        }
+        when (destino) {
+            DestinoDoQuadro.SALVAR -> {
+                val bmp = BitmapFactory.decodeFile(arquivo.absolutePath)
+                val ok = bmp != null && aoGuardarQuadro(bmp)
+                bmp?.recycle()
+                Toast.makeText(
+                    activity,
+                    if (ok) R.string.estudio_quadro_salvo else R.string.estudio_quadro_falhou,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+            DestinoDoQuadro.EDITAR -> {
+                val bmp = BitmapFactory.decodeFile(arquivo.absolutePath)
+                if (bmp == null) {
                     Toast.makeText(activity, R.string.estudio_quadro_falhou, Toast.LENGTH_LONG).show()
-                    bmp?.recycle()
-                    return@post
+                } else {
+                    aoEditarQuadro(bmp) // o editor de imagem recicla
                 }
-                when (destino) {
-                    DestinoDoQuadro.SALVAR -> {
-                        val ok = aoGuardarQuadro(bmp)
-                        bmp.recycle()
-                        Toast.makeText(
-                            activity,
-                            if (ok) R.string.estudio_quadro_salvo else R.string.estudio_quadro_falhou,
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    }
-                    DestinoDoQuadro.EDITAR -> aoEditarQuadro(bmp) // o editor de imagem recicla
-                    DestinoDoQuadro.CONGELAR -> {
-                        val (l, a) = bmp.width to bmp.height
-                        bmp.recycle()
-                        if (!estaAberto()) return@post
-                        congelarEm(msGlobal, arquivo!!, l, a)
-                    }
+            }
+            DestinoDoQuadro.CONGELAR -> {
+                if (!estaAberto()) return
+                // O projeto guarda a uri: o quadro sai do cache para a pasta do Estúdio.
+                val pasta = File(activity.filesDir, "midia-do-estudio").apply { mkdirs() }
+                val fixo = runCatching { arquivo.copyTo(File(pasta, arquivo.name), overwrite = true) }.getOrNull()
+                val limites = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(arquivo.absolutePath, limites)
+                if (fixo == null || limites.outWidth <= 0) {
+                    Toast.makeText(activity, R.string.estudio_quadro_falhou, Toast.LENGTH_LONG).show()
+                    return
                 }
+                congelarEm(msGlobal, fixo, limites.outWidth, limites.outHeight)
             }
         }
     }
@@ -1001,6 +1347,102 @@ class EditorDeVideoDoEstudio(
         val novo = E.inserir(base, clipe, indice)
         aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, indice), selecionar = indice)
     }
+
+    // ---- toque longo na prévia: o quadro vira arraste fantasma ----
+
+    /** Ponto (ms) do quadro que está sendo arrastado: o menu ao soltar usa este instante. */
+    private var msDoQuadroArrastado = 0L
+
+    private inner class ToqueNaPrevia : View.OnTouchListener {
+        private val folga = android.view.ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
+        private var x0 = 0f
+        private var y0 = 0f
+        private var xAgora = 0f
+        private var yAgora = 0f
+        private var dedoNaTela = false
+        private var longo = false
+        private var geracao = 0
+        private val disparo = Runnable { comecarQuadroArrastado() }
+
+        override fun onTouch(v: View, ev: android.view.MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    x0 = ev.rawX; y0 = ev.rawY; xAgora = x0; yAgora = y0
+                    dedoNaTela = true
+                    longo = false
+                    geracao++
+                    if (projeto.clipes.isNotEmpty()) {
+                        v.postDelayed(disparo, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                    }
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    xAgora = ev.rawX; yAgora = ev.rawY
+                    if (!longo && kotlin.math.hypot(xAgora - x0, yAgora - y0) > folga) v.removeCallbacks(disparo)
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    v.removeCallbacks(disparo)
+                    dedoNaTela = false
+                    if (!longo && kotlin.math.hypot(xAgora - x0, yAgora - y0) <= folga) alternarReproducao()
+                }
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    v.removeCallbacks(disparo)
+                    dedoNaTela = false
+                }
+            }
+            return true
+        }
+
+        private fun comecarQuadroArrastado() {
+            longo = true
+            val minhaGeracao = geracao
+            player?.pause()
+            vistaDaPrevia?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            val msGlobal = linha.posicaoMs
+            msDoQuadroArrastado = msGlobal
+            trabalho.execute {
+                val arquivo = capturarQuadroEmArquivo(msGlobal)
+                val miniatura = arquivo?.let { decodificarReduzida(it, 256) }
+                principal.post {
+                    if (minhaGeracao != geracao) return@post
+                    if (arquivo == null) {
+                        Toast.makeText(activity, R.string.estudio_quadro_falhou, Toast.LENGTH_LONG).show()
+                        return@post
+                    }
+                    if (dedoNaTela) {
+                        // Daqui em diante a Activity conduz o gesto (chat, página, MCP, X de cancelar...).
+                        aoArrastarQuadro(arquivo, miniatura, xAgora, yAgora)
+                    } else {
+                        // Soltou antes do quadro ficar pronto: mesmo menu do soltar parado.
+                        mostrarMenuDoQuadroArrastado(arquivo, xAgora, yAgora)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Soltar o quadro arrastado sobre a prévia (ou parado): Salvar / Editar / Congelar / Cancelar,
+     * aberto onde o dedo soltou (âncora de 1 px posta ali enquanto o menu está aberto).
+     */
+    fun mostrarMenuDoQuadroArrastado(arquivo: File, xNaTela: Float, yNaTela: Float) {
+        val previa = vistaDaPrevia as? FrameLayout ?: return
+        val ms = msDoQuadroArrastado
+        val loc = IntArray(2)
+        previa.getLocationOnScreen(loc)
+        val ancora = View(activity)
+        previa.addView(ancora, FrameLayout.LayoutParams(1, 1))
+        ancora.x = (xNaTela - loc[0]).coerceIn(0f, (previa.width - 1).toFloat().coerceAtLeast(0f))
+        ancora.y = (yNaTela - loc[1]).coerceIn(0f, (previa.height - 1).toFloat().coerceAtLeast(0f))
+        ancora.post {
+            mostrarMenuDoQuadro(ancora, comCancelar = true, aoFechar = { previa.removeView(ancora) }) { destino ->
+                agirComQuadro(destino, arquivo, ms)
+            }
+        }
+    }
+
+    /** O ponto (tela) está sobre a linha do tempo (soltar o quadro ali vira clipe de imagem)? */
+    fun pontoSobreALinhaDoTempo(xNaTela: Float, yNaTela: Float): Boolean =
+        estaAberto() && linha.msNoPontoDaTela(xNaTela, yNaTela) != null
 
     private fun abrirFonte(r: MediaMetadataRetriever, uri: String) {
         if (uri.startsWith("/")) r.setDataSource(uri) else r.setDataSource(activity, Uri.parse(uri))
@@ -1024,3 +1466,10 @@ class EditorDeVideoDoEstudio(
         }
     }.getOrNull()
 }
+
+/** Intervalo mínimo entre seeks ao arrastar a agulha (rajadas derrubam o Media3). */
+private const val INTERVALO_DO_SEEK_DO_ARRASTE_MS = 40L
+
+/** Recuperações silenciosas da prévia dentro de [JANELA_DAS_FALHAS_MS] antes de avisar. */
+private const val MAXIMO_DE_RECUPERACOES = 3
+private const val JANELA_DAS_FALHAS_MS = 10_000L

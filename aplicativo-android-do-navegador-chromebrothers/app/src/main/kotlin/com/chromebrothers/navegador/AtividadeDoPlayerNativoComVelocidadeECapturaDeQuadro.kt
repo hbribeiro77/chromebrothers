@@ -358,6 +358,7 @@ class AtividadeDoPlayerNativoComVelocidadeECapturaDeQuadro : AppCompatActivity()
             obterChaveDoVideo = { enderecoAtual },
             // Tesoura só para arquivo do aparelho (o modo recorte confere o esquema do endereço).
             obterArquivoParaRecorte = { enderecoAtual },
+            aoLevarAoEstudio = { arquivo, inicioMs, fimMs -> levarAoEstudio(arquivo, inicioMs, fimMs) },
         )
         controladorDoScrubFino = controlador
         controlador.ligarNaSuperficie(
@@ -530,6 +531,31 @@ class AtividadeDoPlayerNativoComVelocidadeECapturaDeQuadro : AppCompatActivity()
             if (!quadro.isRecycled) quadro.recycle()
             Toast.makeText(this, R.string.quadro_indisponivel, Toast.LENGTH_LONG).show()
         }
+    }
+
+    /**
+     * Tesoura → "Levar ao Estúdio": o trecho (ou o vídeo inteiro) entra na fila e a tela principal
+     * o põe no fim do projeto quando voltar. O player continua aberto para marcar o próximo trecho.
+     */
+    private fun levarAoEstudio(arquivo: String, inicioMs: Long?, fimMs: Long?) {
+        val uri = uriLocalSeCaminhoAbsoluto(arquivo)
+        val titulo = tituloAtual.ifBlank {
+            android.net.Uri.parse(uri).lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.').orEmpty()
+        }.ifBlank { getString(R.string.estudio_video_da_galeria) }
+        FilaDeEnviosDoPlayerParaOEstudio.enfileirar(FilaDeEnviosDoPlayerParaOEstudio.Envio(uri, titulo, inicioMs, fimMs))
+        val naFila = FilaDeEnviosDoPlayerParaOEstudio.tamanho()
+        val texto = if (inicioMs != null && fimMs != null) {
+            getString(R.string.trecho_enviado_ao_estudio, naFila)
+        } else {
+            getString(R.string.video_enviado_ao_estudio, naFila)
+        }
+        com.google.android.material.snackbar.Snackbar
+            .make(findViewById(R.id.raiz_do_player_nativo), texto, com.google.android.material.snackbar.Snackbar.LENGTH_LONG)
+            .setAction(R.string.abrir_no_estudio) {
+                player?.pause()
+                finish()
+            }
+            .show()
     }
 
     private fun miniaturaDaTextura(textura: TextureView): Bitmap? {

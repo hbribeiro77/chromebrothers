@@ -142,6 +142,13 @@
                 android:textColor="#F5C518" />
 
             <Button
+                android:id="@+id/botao_levar_ao_estudio_do_recorte_do_scrub_fino_do_player_de_video"
+                style="@style/BotaoDoRecorteDeTrechoDoVideo"
+                android:text="@string/levar_video_ao_estudio"
+                android:textColor="#8AB4F8"
+                android:visibility="gone" />
+
+            <Button
                 android:id="@+id/botao_fechar_recorte_do_scrub_fino_do_player_de_video"
                 style="@style/BotaoDoRecorteDeTrechoDoVideo"
                 android:text="Fechar" />

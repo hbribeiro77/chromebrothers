@@ -52,10 +52,38 @@ object ReferenciaDeVideoNaGeracaoMcp {
         return EquivalenciaDeModelosDeVideoEntreMcps.familiaPorId(bruto)?.idsPorMcp?.get(m) ?: bruto
     }
 
+    /**
+     * O que o catálogo do Higgsfield (`models_explore`) diz de cada modelo: id → aceita
+     * `video_references`. Modelos novos (ex.: Happy Wan) entram sem mexer na lista fixa acima.
+     */
+    @Volatile
+    private var catalogoDoHiggsfield: Map<String, Boolean> = emptyMap()
+
+    /** Páginas brutas do `models_explore` de vídeo: guarda quem aceita vídeo de referência. */
+    fun registrarCatalogoDoHiggsfield(paginas: List<String>) {
+        val lido = VideoDeReferenciaNoCatalogoDoHiggsfield.ler(paginas)
+        if (lido.isNotEmpty()) catalogoDoHiggsfield = catalogoDoHiggsfield + lido
+    }
+
+    /** "id=1,id=0": para guardar no aparelho e restaurar na próxima abertura. */
+    fun catalogoDoHiggsfieldParaGuardar(): String =
+        catalogoDoHiggsfield.entries.joinToString(",") { "${it.key}=${if (it.value) 1 else 0}" }
+
+    fun restaurarCatalogoDoHiggsfield(guardado: String) {
+        val lido = guardado.split(',').mapNotNull { par ->
+            val id = par.substringBefore('=').trim()
+            val valor = par.substringAfter('=', "").trim()
+            if (id.isEmpty() || valor !in setOf("0", "1")) null else id to (valor == "1")
+        }.toMap()
+        // O que já veio da rede nesta sessão vale mais que o guardado.
+        if (lido.isNotEmpty()) catalogoDoHiggsfield = lido + catalogoDoHiggsfield
+    }
+
     fun aceita(mcp: String, modelo: String): Boolean {
         val m = mcp.trim().lowercase()
         val local = idLocal(m, modelo).lowercase()
         if (m == V) return CatalogoDeModelosDeVideoDoVivixNaColecao.ehModeloVivix(local)
+        if (m == H) catalogoDoHiggsfield[local]?.let { return it }
         return local in ACEITOS[m].orEmpty()
     }
 
@@ -135,6 +163,36 @@ object ReferenciaDeVideoNaGeracaoMcp {
     private fun segundos(ms: Long): String {
         val s = ms / 1000.0
         return if (s == s.toLong().toDouble()) s.toLong().toString() else String.format(java.util.Locale.ROOT, "%.1f", s)
+    }
+}
+
+/**
+ * Lê o catálogo bruto do Higgsfield (`models_explore`): cada modelo traz
+ * `"medias":[{"roles":[...]}]`; aceita vídeo de referência quem tem `video_references`.
+ */
+object VideoDeReferenciaNoCatalogoDoHiggsfield {
+    /** `"id": "x"` com ou sem espaços (o structuredContent chega indentado). */
+    private val ID = Regex(""""id"\s*:\s*"([^"]+)"""")
+    private val MEDIAS = Regex(""""medias"\s*:""")
+    private val TIPO_DE_SAIDA = Regex(""""output_type"\s*:""")
+
+    fun ler(paginas: List<String>): Map<String, Boolean> {
+        val saida = linkedMapOf<String, Boolean>()
+        for (bruta in paginas) {
+            // Às vezes chega com as aspas escapadas (JSON dentro de texto).
+            val pagina = bruta.replace("\\\"", "\"")
+            val ids = ID.findAll(pagina).toList()
+            ids.forEachIndexed { n, achado ->
+                val fim = ids.getOrNull(n + 1)?.range?.first ?: pagina.length
+                val trecho = pagina.substring(achado.range.first, fim)
+                val id = achado.groupValues[1].trim().lowercase()
+                // Só fichas de modelo (têm "medias" ou "output_type"); ignora outros objetos com id.
+                if (id.isNotEmpty() && (MEDIAS.containsMatchIn(trecho) || TIPO_DE_SAIDA.containsMatchIn(trecho))) {
+                    saida[id] = (saida[id] ?: false) || trecho.contains("\"video_references\"")
+                }
+            }
+        }
+        return saida
     }
 }
 

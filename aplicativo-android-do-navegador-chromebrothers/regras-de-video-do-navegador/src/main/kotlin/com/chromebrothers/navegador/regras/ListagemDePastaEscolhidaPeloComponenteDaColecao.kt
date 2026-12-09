@@ -6,6 +6,10 @@ data class ItemDaPastaEscolhidaPeloComponente(
     val mime: String,
     val pasta: Boolean,
     val tamanho: Long,
+    /** Chave de [OrigemDaMidiaNoVisualizadorDeMidia]; vazio = sem classificação (pastas escolhidas pelo componente). */
+    val categoria: String = "",
+    /** Data do arquivo (ms); 0 = desconhecida. A grade agrupa por ela. */
+    val instante: Long = 0L,
 )
 
 object ListagemDePastaEscolhidaPeloComponenteDaColecao {
@@ -26,7 +30,7 @@ object ListagemDePastaEscolhidaPeloComponenteDaColecao {
         val escolhidos = itens.take(limiteDeItens)
         val cortados = (itens.size - escolhidos.size).coerceAtLeast(0)
         val lista = escolhidos.joinToString(",") { item ->
-            """{"nome":"${escapar(item.nome)}","uri":"${escapar(item.uri)}","mime":"${escapar(item.mime)}","pasta":${item.pasta},"tamanho":${item.tamanho}}"""
+            """{"nome":"${escapar(item.nome)}","uri":"${escapar(item.uri)}","mime":"${escapar(item.mime)}","pasta":${item.pasta},"tamanho":${item.tamanho}${if (item.categoria.isNotBlank()) ""","categoria":"${escapar(item.categoria)}"""" else ""}${if (item.instante > 0) ""","instante":${item.instante}""" else ""}}"""
         }
         return """{"ok":true,"nome":"${escapar(nomePasta)}","uri":"${escapar(uriPasta)}","itens":[$lista],"cortados":$cortados,"totalEncontrado":${itens.size}}"""
     }

@@ -65,6 +65,10 @@ button:disabled { opacity: 0.5; }
 #mcps { display: flex; flex-wrap: wrap; gap: 8px 14px; }
 #mcps label.mcp-opcao { flex-direction: row; align-items: center; gap: 6px; font-weight: 500; font-size: 13px; }
 #mcps input { width: auto; }
+#linhaProjeto { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 12px; }
+.catalogo { display: flex; gap: 6px; flex-wrap: wrap; }
+.catalogo button { flex: 1; min-height: 32px; padding: 4px 8px; font-size: 13px; }
+.catalogo button.favorito { color: #8a6d00; border-color: #e0b400; background: #fff8dc; }
 </style>
 </head>
 <body>
@@ -133,6 +137,9 @@ button:disabled { opacity: 0.5; }
 </select>
 </label>
 </div>
+<label id="linhaProjeto">Projeto
+<select id="selProjeto"></select>
+</label>
 <button type="button" id="btnGerar" class="principal">Gerar vídeo</button>
 <div id="status" role="status"></div>
 <div id="grade"></div>
@@ -478,6 +485,7 @@ function pintarCardPronto(el, c) {
   });
   telaCheia.className = "btn-reproduzir";
   el.appendChild(telaCheia);
+  el.appendChild(linhaDoCatalogo(c.fileUrl));
   var acoes = document.createElement("div");
   acoes.className = "acoes";
   acoes.appendChild(botao("Usar de novo", function () { usarDeNovo(c); }));
@@ -606,6 +614,70 @@ window.__chromebrothersGeracaoMcp = function (json) {
   }
   if (r && !r.ok && r.erro) mostrar(r.erro, true);
 };
+/* ---- Catálogo: projeto do pedido, favorito e projeto nos cards ---- */
+var selProjeto = document.getElementById("selProjeto");
+var projetoEscolhido = null;
+function temCatalogo() { return typeof chromebrothers !== "undefined" && !!chromebrothers.listarProjetosDeMidia; }
+function carregarProjetos(escolher) {
+  if (!selProjeto) return;
+  if (!temCatalogo()) { document.getElementById("linhaProjeto").style.display = "none"; return; }
+  var r = ponte(function () { return chromebrothers.listarProjetosDeMidia(); });
+  if (!r || !r.ok) return;
+  var atual = escolher !== undefined && escolher !== null ? escolher : (projetoEscolhido !== null ? projetoEscolhido : (r.ativo || ""));
+  selProjeto.innerHTML = "";
+  function opcao(valor, texto) {
+    var o = document.createElement("option");
+    o.value = valor;
+    o.textContent = texto;
+    selProjeto.appendChild(o);
+  }
+  opcao("", "Nenhum");
+  (r.projetos || []).forEach(function (p) { opcao(p.id, p.nome + (p.ativo ? " (ativo)" : "")); });
+  opcao("__novo__", "＋ Novo projeto…");
+  selProjeto.value = atual;
+  if (selProjeto.value !== atual) selProjeto.value = "";
+  projetoEscolhido = selProjeto.value;
+}
+if (selProjeto) {
+  selProjeto.addEventListener("change", function () {
+    if (selProjeto.value === "__novo__") {
+      selProjeto.value = projetoEscolhido || "";
+      ponte(function () { return chromebrothers.criarProjetoDeMidia(); });
+      return;
+    }
+    projetoEscolhido = selProjeto.value;
+  });
+}
+window.__chromebrothersProjetosMudaram = function (id) { carregarProjetos(id || null); };
+// Projeto criado ou apagado em outro lugar (Visualizador): atualiza ao voltar para o gerador.
+document.addEventListener("visibilitychange", function () { if (!document.hidden) carregarProjetos(); });
+/** Valor que vai no pedido: id do projeto ou "" (nenhum). Sem catálogo, nada (o app decide). */
+function projetoDoPedido() { return temCatalogo() && selProjeto ? (selProjeto.value === "__novo__" ? "" : selProjeto.value) : undefined; }
+function linhaDoCatalogo(uri) {
+  var linha = document.createElement("div");
+  linha.className = "catalogo";
+  if (!temCatalogo() || !uri) return linha;
+  var st = ponte(function () { return chromebrothers.estadoDaMidia(uri); }) || {};
+  var fav = botao(st.favorito ? "★ Favorito" : "☆ Favoritar", function () {
+    var r = ponte(function () { return chromebrothers.alternarFavoritoDaMidia(uri); });
+    if (!r || !r.ok) return;
+    fav.textContent = r.favorito ? "★ Favorito" : "☆ Favoritar";
+    fav.className = r.favorito ? "favorito" : "";
+  });
+  if (st.favorito) fav.className = "favorito";
+  linha.appendChild(fav);
+  var nomes = st.projetos || [];
+  linha.appendChild(botao("📁 " + (nomes.length ? nomes.join(", ") : "Projeto…"), function () {
+    ponte(function () { return chromebrothers.escolherProjetoDaMidia(uri); });
+  }));
+  return linha;
+}
+window.__chromebrothersMidiaMudou = function (uri) {
+  Object.keys(cardsPorId).forEach(function (id) {
+    var c = cardsPorId[id].dados;
+    if (c.fileUrl === uri) pintarCard(c);
+  });
+};
 var TIPO_DO_GERADOR = "video";
 /* ---- "Usar de novo" e "Tentar de novo" ---- */
 function escolherOpcao(sel, valor) {
@@ -713,6 +785,7 @@ function gerar() {
   var q = Math.max(1, Math.min(4, parseInt(selQtd.value, 10) || 1));
   selQtd.value = q;
   var pedido = JSON.stringify({
+    projeto: projetoDoPedido(),
     mcps: mcps,
     mcp: mcps[0],
     prompt: ta.value,
@@ -743,6 +816,7 @@ function sincronizarRefs() {
   if (r && r.ok) pintarRefs(r);
 }
 document.addEventListener("DOMContentLoaded", function () {
+  carregarProjetos();
   carregarMcps();
   sincronizarRefs();
   restaurarCards();

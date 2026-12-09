@@ -61,6 +61,8 @@ class GravacaoDaBibliotecaDeImagensCapturadasNoArmazenamentoDoAplicativo(
 
     fun gravar(biblioteca: BibliotecaDeImagensCapturadasDoNavegador) {
         pasta.mkdirs()
+        // A biblioteca apara em 40: o catálogo guarda prompt/modelo/favorito antes de o item sumir daqui.
+        runCatching { CatalogoDaMidiaNoAparelho.absorverImagens(pasta, biblioteca.listar()) }
         val array = JSONArray()
         biblioteca.listar().forEach { item ->
             array.put(

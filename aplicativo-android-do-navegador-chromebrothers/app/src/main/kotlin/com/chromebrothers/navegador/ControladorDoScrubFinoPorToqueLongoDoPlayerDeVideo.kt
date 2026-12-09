@@ -54,6 +54,8 @@ class ControladorDoScrubFinoPorToqueLongoDoPlayerDeVideo(
     private val obterChaveDoVideo: () -> String = { "" },
     /** Arquivo do aparelho que está tocando (liga a tesoura de recorte); null = sem recorte (ex.: vídeo de site). */
     obterArquivoParaRecorte: (() -> String?)? = null,
+    /** Liga o "Levar ao Estúdio" da tesoura: (arquivo, início, fim); sem marcas, o vídeo inteiro (null, null). */
+    aoLevarAoEstudio: ((arquivo: String, inicioMs: Long?, fimMs: Long?) -> Unit)? = null,
 ) {
     private val principal = Handler(Looper.getMainLooper())
     private val densidade = activity.resources.displayMetrics.density
@@ -112,6 +114,7 @@ class ControladorDoScrubFinoPorToqueLongoDoPlayerDeVideo(
             pausar = pausar,
             estaTocando = estavaTocando,
             obterPosicaoDoPlayerMs = obterPosicaoMs,
+            aoLevarAoEstudio = aoLevarAoEstudio,
         )
     }
 
