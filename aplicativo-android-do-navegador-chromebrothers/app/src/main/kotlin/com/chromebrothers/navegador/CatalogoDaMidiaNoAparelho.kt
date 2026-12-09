@@ -80,14 +80,25 @@ object CatalogoDaMidiaNoAparelho {
     }
 
     /** Preenche só o que está em branco (não apaga o que o catálogo já sabia); favorito só liga. */
-    private fun anotar(uri: String, prompt: String, modelo: String, servico: String, favorito: Boolean): Boolean {
-        if (uri.isBlank()) return false
+    private fun anotar(
+        uriBruta: String,
+        prompt: String,
+        modelo: String,
+        servico: String,
+        favorito: Boolean,
+        receita: String = "",
+        refs: List<String> = emptyList(),
+    ): Boolean {
+        if (uriBruta.isBlank()) return false
+        val uri = RegrasDoCatalogoDaMidia.uriComoNoVisualizador(uriBruta)
         val atual = registros[uri] ?: RegistroDaMidiaNoCatalogo(uri)
         val novo = atual.copy(
             prompt = atual.prompt.ifBlank { prompt.trim() },
             modelo = atual.modelo.ifBlank { modelo.trim() },
             servico = atual.servico.ifBlank { servico.trim() },
             favorito = atual.favorito || favorito,
+            receita = atual.receita.ifBlank { receita.trim() },
+            refs = atual.refs.ifEmpty { refs.filter { it.isNotBlank() } },
         )
         if (novo == atual && registros.containsKey(uri)) return false
         if (novo == RegistroDaMidiaNoCatalogo(uri)) return false
@@ -99,7 +110,7 @@ object CatalogoDaMidiaNoAparelho {
         iniciar(filesDir)
         val mudou = synchronized(trava) {
             itens.filter { it.caminhoLocal.isNotBlank() }.map { item ->
-                anotar(uriDe(item.caminhoLocal), item.prompt, item.modelo, item.origem, item.favorito)
+                anotar(uriDe(item.caminhoLocal), item.prompt, item.modelo, item.origem, item.favorito, item.idDaReceita, item.refs)
             }.any { it }
         }
         if (mudou) gravarRegistros()
@@ -110,7 +121,12 @@ object CatalogoDaMidiaNoAparelho {
         val mudou = synchronized(trava) {
             itens.map { item ->
                 val caminho = item.caminhoLocal.ifBlank { File(pastaDasImagens, item.nomeDoArquivo).absolutePath }
-                anotar(uriDe(caminho), item.prompt, item.modelo, item.origem, item.favorito)
+                val aqui = anotar(uriDe(caminho), item.prompt, item.modelo, item.origem, item.favorito, item.idDaReceita, item.refs)
+                // Já movida para a Galeria: o Visualizador mostra a cópia pública, não o arquivo interno.
+                val naGaleria = item.uriDaGaleria?.let {
+                    anotar(it, item.prompt, item.modelo, item.origem, item.favorito, item.idDaReceita, item.refs)
+                } ?: false
+                aqui || naGaleria
             }.any { it }
         }
         if (mudou) gravarRegistros()
@@ -137,14 +153,80 @@ object CatalogoDaMidiaNoAparelho {
                 quantidade = pedido.optInt("quantidade", 1),
                 prompt = pedido.optString("prompt"),
                 modelo = pedido.optString("modelo"),
+                id = r.id,
             )
         }
         if (receitas.isEmpty()) return
         val semPrompt = synchronized(trava) { arquivos.filter { registros[it.uri]?.prompt.isNullOrBlank() } }
+        val semReceita = synchronized(trava) { arquivos.filter { registros[it.uri]?.receita.isNullOrBlank() } }
         val achados = RegrasDoCatalogoDaMidia.recuperarPrompts(receitas, semPrompt)
-        if (achados.isEmpty()) return
-        synchronized(trava) { achados.forEach { (uri, r) -> anotar(uri, r.prompt, r.modelo, r.servico, false) } }
+        val casados = RegrasDoCatalogoDaMidia.casarReceitasSemAmbiguidade(receitas, semReceita)
+        if (achados.isEmpty() && casados.isEmpty()) return
+        synchronized(trava) {
+            achados.forEach { (uri, r) -> anotar(uri, r.prompt, r.modelo, r.servico, false) }
+            casados.forEach { (uri, r) -> anotar(uri, r.prompt, r.modelo, r.servico, false, receita = r.id) }
+        }
         gravarRegistros()
+    }
+
+    /**
+     * Os cards dos geradores guardam arquivo + receita de cada geração pronta (também depois de ir
+     * para a Galeria): a ligação exata, sem adivinhar por horário.
+     */
+    fun absorverCards(filesDir: File) {
+        iniciar(filesDir)
+        val mudou = listOf(ARQUIVO_DOS_CARDS_DE_IMAGEM, ARQUIVO_DOS_CARDS_DE_VIDEO).map { nome ->
+            val arquivo = File(filesDir, nome)
+            if (!arquivo.isFile) return@map false
+            val cards = runCatching { JSONObject(arquivo.readText()).optJSONArray("cards") }.getOrNull() ?: return@map false
+            synchronized(trava) {
+                (0 until cards.length()).map { i -> cards.optJSONObject(i)?.let { anotarCard(it) } ?: false }.any { it }
+            }
+        }.any { it }
+        if (mudou) gravarRegistros()
+    }
+
+    private fun anotarCard(card: JSONObject): Boolean {
+        val arquivo = card.optString("fileUrl")
+        if (arquivo.isBlank()) return false
+        return anotar(
+            arquivo,
+            card.optString("prompt"),
+            card.optString("modelo"),
+            card.optString("mcp"),
+            false,
+            receita = card.optString("idDaReceita"),
+        )
+    }
+
+    /** Mídia que mudou de lugar (ex.: foi para a Galeria): prompt, receita, favorito e projetos vão junto. */
+    fun mudouDeLugar(novos: Map<String, String>) {
+        if (novos.isEmpty()) return
+        val pares = novos.map { (antigo, novo) -> antigo to RegrasDoCatalogoDaMidia.uriComoNoVisualizador(novo) }
+        synchronized(trava) {
+            pares.forEach { (antigo, novo) ->
+                val r = registros.remove(antigo) ?: return@forEach
+                val jaNoNovo = registros[novo]
+                registros[novo] = if (jaNoNovo == null) r.copy(uri = novo) else jaNoNovo.copy(
+                    prompt = jaNoNovo.prompt.ifBlank { r.prompt },
+                    modelo = jaNoNovo.modelo.ifBlank { r.modelo },
+                    servico = jaNoNovo.servico.ifBlank { r.servico },
+                    favorito = jaNoNovo.favorito || r.favorito,
+                    receita = jaNoNovo.receita.ifBlank { r.receita },
+                    refs = jaNoNovo.refs.ifEmpty { r.refs },
+                )
+            }
+        }
+        gravarRegistros()
+        mudarProjetos { m ->
+            m.values.toList().forEach { p ->
+                var novo = p
+                pares.forEach { (antigo, n) ->
+                    if (antigo in novo.itens) novo = novo.semItens(listOf(antigo)).comItens(listOf(n))
+                }
+                if (novo != p) m[p.id] = novo.copy(removidos = novo.removidos - pares.map { it.first }.toSet())
+            }
+        }
     }
 
     // ---------- projetos ----------
@@ -222,6 +304,7 @@ object CatalogoDaMidiaNoAparelho {
         val id = card.optString("id")
         val arquivo = card.optString("fileUrl")
         if (card.optString("status") != "pronto" || arquivo.isBlank()) return
+        if (synchronized(trava) { anotarCard(card) }) gravarRegistros()
         val projeto = synchronized(trava) { destinosDosCards.remove(id) } ?: return
         gravarDestinos()
         destinar(arquivo, projeto.ifBlank { null })
@@ -257,6 +340,8 @@ object CatalogoDaMidiaNoAparelho {
                 modelo = o.optString("modelo"),
                 servico = o.optString("servico"),
                 favorito = o.optBoolean("favorito"),
+                receita = o.optString("receita"),
+                refs = textos(o.optJSONArray("refs")).toList(),
             )
         }
     }
@@ -310,6 +395,8 @@ object CatalogoDaMidiaNoAparelho {
                     if (r.modelo.isNotBlank()) put("modelo", r.modelo)
                     if (r.servico.isNotBlank()) put("servico", r.servico)
                     if (r.favorito) put("favorito", true)
+                    if (r.receita.isNotBlank()) put("receita", r.receita)
+                    if (r.refs.isNotEmpty()) put("refs", JSONArray(r.refs))
                 })
             }
             escrever(File(p, ARQUIVO_DOS_REGISTROS), arr.toString())
@@ -356,4 +443,6 @@ object CatalogoDaMidiaNoAparelho {
     private const val ARQUIVO_DOS_REGISTROS = "registros.json"
     private const val ARQUIVO_DOS_PROJETOS = "projetos.json"
     private const val ARQUIVO_DOS_DESTINOS = "destinos-dos-cards.json"
+    private const val ARQUIVO_DOS_CARDS_DE_IMAGEM = "cards-dos-pedidos-de-imagem-via-mcp.json"
+    private const val ARQUIVO_DOS_CARDS_DE_VIDEO = "cards-dos-pedidos-de-video-via-mcp.json"
 }

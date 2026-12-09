@@ -2045,6 +2045,16 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             abrirComponentesPeloChromeDoEditorDeImagem()
         }
         painelDaBibliotecaDeVideos.aoUsarDeNovoNoGerador = { pedido -> usarDeNovoNoGerador(pedido) }
+        FichaDaMidiaNoVisualizador.acoes = object : FichaDaMidiaNoVisualizador.Acoes {
+            override fun usarDeNovo(pedido: PedidoDeUsarDeNovoNoGerador) = usarDeNovoNoGerador(pedido)
+            override fun usarComoReferencia(tipoDoGerador: String, arquivo: File, ehVideo: Boolean, nome: String) =
+                usarArquivoComoReferenciaDaGeracao(tipoDoGerador, arquivo, ehVideo, nome)
+            override fun abrirNoEstudio(arquivo: File, titulo: String) {
+                if (!painelDaBibliotecaDeVideos.enviarVideoParaOEditorDeVideo(android.net.Uri.fromFile(arquivo).toString(), titulo)) {
+                    Toast.makeText(this@AtividadePrincipalDoNavegadorChromebrothers, R.string.estudio_feche_o_editor_de_imagem, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         painelDoChat.aoAbrirArmazenamento = { abrirArmazenamentoDoAplicativo() }
         painelDoChat.aoUsarPincelDoEditor = { id -> painelDaBibliotecaDeVideos.usarPincelDoMotorNoEditor(id) }
         painelDaBibliotecaDeVideos.aoAbrirArmazenamento = { abrirArmazenamentoDoAplicativo() }
@@ -3251,7 +3261,13 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 if (pedido.idDaReceita.isNotBlank() && servico.tipoDaReceita(pedido.idDaReceita) != null) {
                     servico.prepararReceitaParaPreencher(pedido.idDaReceita)
                 } else {
-                    servico.prepararReceitaParcial(pedido.tipo, pedido.prompt, pedido.origem, pedido.modelo, pedido.imagensDeReferencia)
+                    if (pedido.aviso == null) {
+                        servico.prepararReceitaParcial(pedido.tipo, pedido.prompt, pedido.origem, pedido.modelo, pedido.imagensDeReferencia)
+                    } else {
+                        servico.prepararReceitaParcial(
+                            pedido.tipo, pedido.prompt, pedido.origem, pedido.modelo, pedido.imagensDeReferencia, aviso = pedido.aviso,
+                        )
+                    }
                 }
             }.getOrNull()
             runOnUiThread {
@@ -3268,6 +3284,61 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 }
                 abrirComponenteDaBibliotecaRespeitandoAAberturaPadrao(item)
                 painelDaColecao.janelaDaOrigem(idDoComponente)?.pedirParaPreencherReceita()
+            }
+        }.start()
+    }
+
+    /**
+     * Referência da ficha do Visualizador → slot do gerador do [tipoDoGerador] (abre o gerador).
+     * Vídeo só entra inteiro se o modelo de vídeo atual aceita; senão vai um quadro dele.
+     */
+    private fun usarArquivoComoReferenciaDaGeracao(tipoDoGerador: String, arquivo: File, ehVideo: Boolean, nome: String) {
+        if (!::bibliotecaDeComponentesDaColecao.isInitialized || !::painelDaColecao.isInitialized) return
+        val ehGeradorDeVideo = tipoDoGerador == com.chromebrothers.navegador.regras.ReceitaDeGeracaoMcp.TIPO_VIDEO
+        val idDoComponente = if (ehGeradorDeVideo) {
+            com.chromebrothers.navegador.regras.HtmlDoComponenteDeGeracaoDeVideoViaMcpNaColecao.ID
+        } else {
+            com.chromebrothers.navegador.regras.HtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao.ID
+        }
+        val erro = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+        Thread {
+            val temporarios = mutableListOf<File>()
+            val json = try {
+                when {
+                    ehVideo && ehGeradorDeVideo && servicoDeGeracaoDeImagemViaMcpDaColecao.aceitaVideoNoModeloAtual() ->
+                        adicionarVideoDeReferenciaDaGeracao(arquivo, null, nome)
+                    ehVideo -> {
+                        val quadro = ExtracaoDeQuadroJpegDeVideoLocalParaArraste.extrairParaArquivo(this, arquivo)
+                        if (quadro == null) {
+                            erro.erro("Não consegui extrair um quadro desse vídeo.")
+                        } else {
+                            temporarios += quadro
+                            runOnUiThread { Toast.makeText(this, "Usei um frame do vídeo como referência", Toast.LENGTH_SHORT).show() }
+                            definirReferenciaDaGeracaoEMontarJson(tipoDoGerador, quadro.readBytes(), "quadro-do-video.jpg", "image/jpeg")
+                        }
+                    }
+                    else -> {
+                        val bytes = arquivo.readBytes()
+                        definirReferenciaDaGeracaoEMontarJson(
+                            tipoDoGerador,
+                            bytes,
+                            nome,
+                            CopiaDeImagemDaPaginaParaABibliotecaDoNavegador.mimeDaImagem(bytes),
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                erro.erro(e.message ?: "Não consegui usar essa referência.")
+            } finally {
+                temporarios.forEach { runCatching { it.delete() } }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                avisarSeAReferenciaNaoEntrou(json)
+                val item = bibliotecaDeComponentesDaColecao.buscar(idDoComponente) ?: return@runOnUiThread
+                abrirComponenteDaBibliotecaRespeitandoAAberturaPadrao(item)
+                // Já aberto: recebe a lista nova; abrindo agora, ele lê os slots ao carregar.
+                painelDaColecao.janelaDaOrigem(idDoComponente)?.entregarImagemDeReferenciaDaGeracao(json)
             }
         }.start()
     }
@@ -11260,6 +11331,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         Toast.makeText(this, if (uris.size == 1) "Movendo para a Galeria…" else "Movendo ${uris.size} arquivos para a Galeria…", Toast.LENGTH_SHORT).show()
         Thread {
             val resultado = MovimentoDaMidiaGeradaParaAGaleriaDoAparelho(this).mover(uris) { novos ->
+                // Prompt, receita, favorito e projetos acompanham o arquivo até a Galeria.
+                runCatching { CatalogoDaMidiaNoAparelho.iniciar(this); CatalogoDaMidiaNoAparelho.mudouDeLugar(novos) }
                 // Cards dos geradores passam a apontar para a cópia na Galeria (antes de o original sumir).
                 val cardsMudados = runCatching {
                     servicoDeGeracaoDeImagemViaMcpDaColecao.acompanharArquivosMovidos(novos)

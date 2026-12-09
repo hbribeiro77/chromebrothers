@@ -19,6 +19,8 @@ class LeituraDasMidiasInternasDoAplicativoParaOVisualizador(private val context:
 
     fun listar(): List<ArquivoDeMidiaSalvoNaGaveta> {
         CatalogoDaMidiaNoAparelho.iniciar(context)
+        // Cards dos geradores: arquivo → receita exata (também os que já foram para a Galeria).
+        runCatching { CatalogoDaMidiaNoAparelho.absorverCards(context.filesDir) }
         val todos = runCatching { videos() }.getOrDefault(emptyList()) +
             runCatching { imagens() }.getOrDefault(emptyList()) +
             runCatching { daPastaDoEstudio() }.getOrDefault(emptyList())

@@ -4317,4 +4317,6 @@ data class PedidoDeUsarDeNovoNoGerador(
     val modelo: String,
     val prompt: String,
     val imagensDeReferencia: List<File>,
+    /** Aviso no gerador quando não há receita; null = o padrão ("item de antes das receitas"), "" = nenhum. */
+    val aviso: String? = null,
 )

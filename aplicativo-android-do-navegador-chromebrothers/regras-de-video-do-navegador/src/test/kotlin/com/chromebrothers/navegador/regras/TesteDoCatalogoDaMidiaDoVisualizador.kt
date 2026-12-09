@@ -65,4 +65,33 @@ class TesteDoCatalogoDaMidiaDoVisualizador {
         val achados = r.recuperarPrompts(receitas, arquivos).mapValues { it.value.prompt }
         assertEquals(mapOf("v1" to "luta", "v2" to "luta", "i1" to "retrato"), achados)
     }
+
+    @Test
+    fun receitaSoLigaQuandoUmaUnicaCabeNaJanela() {
+        val receitas = listOf(
+            ReceitaParaRecuperarPrompt(1_000L, "", ehVideo = false, quantidade = 4, prompt = "a", modelo = "", id = "ra"),
+            ReceitaParaRecuperarPrompt(9_000L, "", ehVideo = false, quantidade = 4, prompt = "b", modelo = "", id = "rb"),
+        )
+        val arquivos = listOf(
+            ArquivoSemPrompt("so-a", "x.jpg", 2_000L, false), // só a janela de "a"
+            ArquivoSemPrompt("as-duas", "y.jpg", 10_000L, false), // cabe em "a" e em "b"
+        )
+        val casados = r.casarReceitasSemAmbiguidade(receitas, arquivos).mapValues { it.value.id }
+        assertEquals(mapOf("so-a" to "ra"), casados)
+    }
+
+    @Test
+    fun uriDoMediaStoreFicaNaFormaDoVisualizador() {
+        assertEquals(
+            "content://media/external/video/media/42",
+            r.uriComoNoVisualizador("content://media/external_primary/video/media/42"),
+        )
+        assertEquals("file:///x/y.mp4", r.uriComoNoVisualizador("file:///x/y.mp4"))
+    }
+
+    @Test
+    fun resumoDosParametrosPulaOQueNaoVeio() {
+        assertEquals("16:9 · 720p · 5 s · 4 gerações", r.resumoDosParametros("16:9", "720p", 5, 4))
+        assertEquals("1:1", r.resumoDosParametros("1:1", "", 0, 1))
+    }
 }

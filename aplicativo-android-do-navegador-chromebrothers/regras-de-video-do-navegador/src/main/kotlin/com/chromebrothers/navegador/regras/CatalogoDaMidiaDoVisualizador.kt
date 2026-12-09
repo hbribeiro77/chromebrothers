@@ -15,6 +15,10 @@ data class RegistroDaMidiaNoCatalogo(
     val modelo: String = "",
     val servico: String = "",
     val favorito: Boolean = false,
+    /** Receita da geração MCP (pedido inteiro + referências guardadas), quando se sabe qual foi. */
+    val receita: String = "",
+    /** Referências de itens de antes das receitas (arquivos em `refs-de-geracao-da-biblioteca`). */
+    val refs: List<String> = emptyList(),
 )
 
 /** Período em que um projeto esteve ativo: o que nasceu nele entra no projeto sozinho. [ate] null = ainda ativo. */
@@ -56,6 +60,7 @@ data class ReceitaParaRecuperarPrompt(
     val quantidade: Int,
     val prompt: String,
     val modelo: String,
+    val id: String = "",
 )
 
 data class ArquivoSemPrompt(val uri: String, val nome: String, val instante: Long, val ehVideo: Boolean)
@@ -118,15 +123,49 @@ object RegrasDoCatalogoDaMidia {
         receitas.filter { it.prompt.isNotBlank() }.sortedBy { it.criadoEm }.forEach { r ->
             arquivos.asSequence()
                 .filter { it.uri !in resultado }
-                .filter { it.ehVideo == r.ehVideo }
-                .filter { it.instante >= r.criadoEm && it.instante - r.criadoEm <= JANELA_DA_GERACAO_MS }
-                .filter { !r.ehVideo || r.servico.isBlank() || it.nome.lowercase().startsWith(r.servico.lowercase() + "-") }
+                .filter { podeSerDa(r, it) }
                 .sortedBy { it.instante }
                 .take(r.quantidade.coerceIn(1, 8))
                 .forEach { resultado[it.uri] = r }
         }
         return resultado
     }
+
+    /**
+     * Como [recuperarPrompts], mas só os arquivos que cabem na janela de UMA receita: a receita
+     * traz as referências, e ligar a errada mostraria (e reusaria) o material de outra geração.
+     */
+    fun casarReceitasSemAmbiguidade(
+        receitas: List<ReceitaParaRecuperarPrompt>,
+        arquivos: List<ArquivoSemPrompt>,
+    ): Map<String, ReceitaParaRecuperarPrompt> {
+        val validas = receitas.filter { it.prompt.isNotBlank() }
+        val unicos = arquivos.filter { a -> validas.count { podeSerDa(it, a) } == 1 }
+        return recuperarPrompts(validas, unicos)
+    }
+
+    private fun podeSerDa(r: ReceitaParaRecuperarPrompt, a: ArquivoSemPrompt): Boolean =
+        a.ehVideo == r.ehVideo &&
+            a.instante >= r.criadoEm && a.instante - r.criadoEm <= JANELA_DA_GERACAO_MS &&
+            (!r.ehVideo || r.servico.isBlank() || a.nome.lowercase().startsWith(r.servico.lowercase() + "-"))
+
+    /**
+     * O MediaStore devolve `content://media/external_primary/…` ao inserir; o Visualizador lista por
+     * `content://media/external/…`. O catálogo guarda sempre a forma do Visualizador.
+     */
+    fun uriComoNoVisualizador(uri: String): String {
+        val prefixo = "content://media/external_primary/"
+        return if (uri.startsWith(prefixo)) "content://media/external/" + uri.removePrefix(prefixo) else uri
+    }
+
+    /** Parâmetros do pedido para a ficha: "16:9 · 720p · 5 s · 4 gerações". */
+    fun resumoDosParametros(proporcao: String, resolucao: String, duracaoS: Int, quantidade: Int): String =
+        listOfNotNull(
+            proporcao.trim().takeIf { it.isNotEmpty() },
+            resolucao.trim().takeIf { it.isNotEmpty() },
+            duracaoS.takeIf { it > 0 }?.let { "$it s" },
+            quantidade.takeIf { it > 1 }?.let { "$it gerações" },
+        ).joinToString(" · ")
 
     private val MESES = listOf(
         "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",

@@ -760,6 +760,30 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
         abrirVisor(lista, indice)
     }
 
+    /** ⓘ do card: hub, modelo, prompt, referências e "usar de novo". */
+    private fun abrirFicha(item: ItemDaPastaEscolhidaPeloComponente) {
+        val ehVideo = regras.ehVideo(item)
+        FichaDaMidiaNoVisualizador.mostrar(
+            activity,
+            item,
+            ehVideo,
+            CacheDeMiniaturasEmMemoria.obter(item.uri),
+            abrir = { uri, video ->
+                if (uri == item.uri) {
+                    tocar(item)
+                } else if (video) {
+                    abrirVideos(listOf(uri), 0)
+                } else {
+                    abrirVisor(listOf(uri), 0)
+                }
+            },
+            aoMudar = {
+                notificarUri(item.uri)
+                if (soFavoritos || projetoFiltrado != null) aplicarFiltro(diferencial = true)
+            },
+        )
+    }
+
     private fun toqueLongo(item: ItemDaPastaEscolhidaPeloComponente, carta: View, xTela: Float, yTela: Float) {
         destacar(item.uri)
         carta.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -825,6 +849,8 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
                         if (item != null && carta != null && !modoSelecao && carta.tocouNaEstrela(ev.x, ev.y)) {
                             CatalogoDaMidiaNoAparelho.alternarFavorito(item.uri)
                             notificarUri(item.uri)
+                        } else if (item != null && carta != null && !modoSelecao && carta.tocouNaFicha(ev.x, ev.y)) {
+                            abrirFicha(item)
                         } else {
                             item?.let { tocar(it) }
                         }
@@ -969,6 +995,26 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             setShadowLayer(4f, 0f, 1f, Color.BLACK)
         }
 
+        private val ficha = TextView(contexto).apply {
+            text = "i"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#E8EAF0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD_ITALIC)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#99080A0E"))
+                setStroke(dp(1), Color.parseColor("#80E8EAF0"))
+            }
+        }
+
+        /** Toque no ⓘ (com folga para o dedo) abre a ficha em vez de abrir a mídia. */
+        fun tocouNaFicha(x: Float, y: Float): Boolean {
+            if (ficha.visibility != View.VISIBLE) return false
+            val folga = dp(10)
+            return x >= ficha.left - folga && x <= ficha.right + folga && y >= ficha.top - folga && y <= ficha.bottom + folga
+        }
+
         /** Toque perto da estrela (com folga para o dedo) favorita em vez de abrir. */
         fun tocouNaEstrela(x: Float, y: Float): Boolean {
             if (estrela.visibility != View.VISIBLE) return false
@@ -993,7 +1039,14 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
             addView(nome, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
             addView(
                 seloMcp,
-                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply {
+                    leftMargin = dp(34)
+                    topMargin = dp(8)
+                },
+            )
+            addView(
+                ficha,
+                LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.END).apply {
                     rightMargin = dp(6)
                     topMargin = dp(6)
                 },
@@ -1021,6 +1074,7 @@ class GradeNativaDoVisualizadorDeMidiaNaColecaoDoNavegador(
 
         fun definirEstado(emFoco: Boolean, modoSelecao: Boolean, marcada: Boolean, favorito: Boolean) {
             estrela.visibility = if (modoSelecao) View.GONE else View.VISIBLE
+            ficha.visibility = estrela.visibility
             estrela.text = if (favorito) "★" else "☆"
             estrela.setTextColor(Color.parseColor(if (favorito) "#F5C518" else "#B3FFFFFF"))
             val destacada = emFoco || (modoSelecao && marcada)

@@ -1139,7 +1139,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         imagens: List<File>,
         aviso: String = "Este item é de antes das receitas: parâmetros e vídeos de referência não foram guardados.",
     ): String {
-        val avisos = mutableListOf(aviso)
+        val avisos = listOf(aviso).filter { it.isNotBlank() }.toMutableList()
         val refs = imagens.mapNotNull { arquivo ->
             val bytes = runCatching { arquivo.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             Referencia(bytes, arquivo.name, mimeDaImagem(bytes))
