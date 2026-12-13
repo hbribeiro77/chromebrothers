@@ -241,6 +241,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     private lateinit var botaoMenuOverflow: ImageButton
     private lateinit var botaoCampoDeTexto: View
     private lateinit var botaoCapturaDeTela: ImageButton
+    private lateinit var botaoEstudioNaBarra: ImageButton
     private lateinit var botaoBuscarNaPagina: ImageButton
     private lateinit var faixaDeBuscaNaPagina: View
     private lateinit var campoDeBuscaNaPagina: EditText
@@ -1114,6 +1115,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         botaoMenuOverflow = findViewById(R.id.botao_do_menu_overflow_da_barra_do_navegador)
         botaoCampoDeTexto = findViewById(R.id.botao_abrir_campo_de_texto_do_navegador)
         botaoCapturaDeTela = findViewById(R.id.botao_de_captura_nativa_de_tela_do_navegador)
+        botaoEstudioNaBarra = findViewById(R.id.botao_abrir_estudio_na_barra_de_navegacao)
         botaoBuscarNaPagina = findViewById(R.id.botao_buscar_na_pagina_do_navegador)
         faixaDeBuscaNaPagina = findViewById(R.id.faixa_de_busca_na_pagina_do_navegador)
         campoDeBuscaNaPagina = findViewById(R.id.campo_de_busca_na_pagina_do_navegador)
@@ -1869,6 +1871,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         )
         botaoCapturaDeTela.setOnClickListener {
             capturaNativaDeTela.mostrarOpcoes()
+        }
+        botaoEstudioNaBarra.setOnClickListener {
+            if (::painelDaBibliotecaDeVideos.isInitialized) painelDaBibliotecaDeVideos.abrirEstudio()
         }
         ligarBuscaNaPagina()
         botaoFlutuante = findViewById(R.id.botao_flutuante_abrir_player_nativo)
@@ -2844,6 +2849,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         interruptorDeBloqueioDeAnuncio.visibility =
             visibilidade(ControleDaBarraDoNavegador.BLOQUEIO_ANUNCIO)
         botaoCapturaDeTela.visibility = visibilidade(ControleDaBarraDoNavegador.CAPTURA_TELA)
+        botaoEstudioNaBarra.visibility = visibilidade(ControleDaBarraDoNavegador.ESTUDIO)
         botaoBuscarNaPagina.visibility = visibilidade(ControleDaBarraDoNavegador.BUSCAR_NA_PAGINA)
         interruptorDeCapturaDeMidia.visibility =
             visibilidade(ControleDaBarraDoNavegador.CAPTURA_MIDIA)
@@ -5494,6 +5500,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         botaoBibliotecaNaBarra.imageTintList = ColorStateList.valueOf(paleta.icone)
         botaoChatNaBarra.imageTintList = ColorStateList.valueOf(paleta.icone)
         botaoCapturaDeTela.imageTintList = ColorStateList.valueOf(paleta.icone)
+        botaoEstudioNaBarra.imageTintList = ColorStateList.valueOf(paleta.icone)
         botaoBuscarNaPagina.imageTintList = ColorStateList.valueOf(paleta.icone)
         botaoMenuOverflow.imageTintList = ColorStateList.valueOf(paleta.icone)
         interruptorDeCapturaDeMidia.setTextColor(paleta.texto)
@@ -10171,17 +10178,19 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                 !(::painelDaColecao.isInitialized && painelDaColecao.pontoSobreAlgumaJanelaDaColecao(xNaTela, yNaTela)) &&
                 painelDaBibliotecaDeVideos.pontoSobreOEditorDeVideo(xNaTela, yNaTela)
             )
-        if (arrasteDoComponenteEhVideo) {
-            // Vídeo só tem um destino: a linha do tempo do editor de vídeo.
-            mais.setTextColor(if (sobreOEditorDeVideoNoArraste) corMaisArrastePodeSoltar else corMaisArrasteNeutro)
-            return
-        }
         val tipoMcp = tipoGeradorMcpQueAceitaReferencia(xNaTela, yNaTela)
         val sobreAGradeDeOrigem = sobreAGradeDoGeradorDeOrigem(xNaTela, yNaTela)
         geradorDeOrigemDoArraste?.let { origem ->
             origem.destacarZonaDeReferencia(
                 tipoMcp.isNotEmpty() && painelDaColecao.painelSobPonto(xNaTela, yNaTela) === origem,
             )
+        }
+        if (arrasteDoComponenteEhVideo) {
+            // Vídeo: linha do tempo do Estúdio, referência de um gerador ou o Visualizador (vídeo gerado).
+            val podeSoltarVideo = sobreOEditorDeVideoNoArraste || tipoMcp.isNotEmpty() ||
+                midiaGeradaSobreOVisualizador(xNaTela, yNaTela)
+            mais.setTextColor(if (podeSoltarVideo) corMaisArrastePodeSoltar else corMaisArrasteNeutro)
+            return
         }
         val sobreEditor = if (::painelDaBibliotecaDeVideos.isInitialized) {
             val sobreCamada = painelDaBibliotecaDeVideos.idDaCamadaSobPontoNaTela(xNaTela, yNaTela) != null
@@ -10475,21 +10484,43 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     return@runOnUiThread
                 }
                 if (ehVideo) {
-                    // Vídeo: entra na linha do tempo pela própria uri; fora do editor, cancela.
+                    // Vídeo: linha do tempo pela própria uri; sobre um gerador vira referência (vídeo ou um quadro);
+                    // vídeo gerado solto no Visualizador vai para a galeria; fora disso, cancela.
                     val sobreOEditor = !sobreJanelaDaColecao && painelDaBibliotecaDeVideos.pontoSobreOEditorDeVideo(xNaTela, yNaTela)
-                    restaurarVisorAposArraste(fechar = sobreOEditor)
+                    val tipoMcpDoVideo = if (sobreOEditor) "" else tipoGeradorMcpQueAceitaReferencia(xNaTela, yNaTela)
+                    val painelMcpDoVideo = if (tipoMcpDoVideo.isNotEmpty()) painelDaColecao.painelSobPonto(xNaTela, yNaTela) else null
+                    val moverAoVisualizador = !sobreOEditor && painelMcpDoVideo == null &&
+                        midiaGeradaSobreOVisualizador(xNaTela, yNaTela)
+                    restaurarVisorAposArraste(fechar = sobreOEditor || painelMcpDoVideo != null || moverAoVisualizador)
                     encerrarFantasmaDoArrasteDeImagemDoComponente()
                     restaurarColecaoAposArrasteDoComponente()
                     painelDaBibliotecaDeVideos.limparSolturaNoEditorDeVideo()
-                    if (sobreOEditor) {
-                        foiProEditorDeVideo = painelDaBibliotecaDeVideos.soltarVideoNoEditorDeVideo(
-                            uriCheia,
-                            nomeDaMidiaDoComponente(uriCheia),
-                            xNaTela,
-                            yNaTela,
-                        )
+                    when {
+                        sobreOEditor -> {
+                            foiProEditorDeVideo = painelDaBibliotecaDeVideos.soltarVideoNoEditorDeVideo(
+                                uriCheia,
+                                nomeDaMidiaDoComponente(uriCheia),
+                                xNaTela,
+                                yNaTela,
+                            )
+                            videoCancelado = !foiProEditorDeVideo
+                        }
+                        painelMcpDoVideo != null -> {
+                            soltarItemDaBibliotecaComoReferenciaDaGeracaoNucleo(
+                                painel = painelMcpDoVideo,
+                                estado = EstadoDoArrasteDaBiblioteca("video", caminhoLocalDeUriDeMidiaDoComponente(uriCheia), uriCheia),
+                                tipoDoGerador = tipoMcpDoVideo,
+                                uri = runCatching { Uri.parse(uriCheia) }.getOrNull(),
+                                mime = "video/mp4",
+                            )
+                            destino = com.chromebrothers.navegador.regras.DestinoDoSoltarDoArrasteDoComponenteDaColecao.REFERENCIA_MCP
+                        }
+                        moverAoVisualizador -> {
+                            moverMidiasGeradasParaAGaleria(listOf(uriCheia))
+                            destino = com.chromebrothers.navegador.regras.DestinoDoSoltarDoArrasteDoComponenteDaColecao.MOVER_PARA_O_VISUALIZADOR
+                        }
+                        else -> videoCancelado = true
                     }
-                    videoCancelado = !foiProEditorDeVideo
                     return@runOnUiThread
                 }
                 if (!sobreJanelaDaColecao && painelDaBibliotecaDeVideos.pontoSobreOEditorDeVideo(xNaTela, yNaTela)) {

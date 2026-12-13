@@ -229,6 +229,15 @@
             android:src="@drawable/icone_de_captura_nativa_de_tela_do_navegador_chromebrothers" />
 
         <ImageButton
+            android:id="@+id/botao_abrir_estudio_na_barra_de_navegacao"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/abrir_estudio"
+            android:src="@drawable/icone_de_editar_imagem_da_biblioteca"
+            android:tooltipText="@string/abrir_estudio" />
+
+        <ImageButton
             android:id="@+id/botao_buscar_na_pagina_do_navegador"
             android:layout_width="44dp"
             android:layout_height="44dp"

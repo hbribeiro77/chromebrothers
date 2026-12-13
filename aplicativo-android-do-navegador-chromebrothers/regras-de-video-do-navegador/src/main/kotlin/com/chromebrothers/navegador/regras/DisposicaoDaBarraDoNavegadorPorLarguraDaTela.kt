@@ -13,6 +13,8 @@ enum class ControleDaBarraDoNavegador {
     CAMPO_TEXTO,
     BLOQUEIO_ANUNCIO,
     CAPTURA_TELA,
+    /** Abre o Estúdio (ao lado da câmera). */
+    ESTUDIO,
     CAPTURA_MIDIA,
     BUSCAR_NA_PAGINA,
     EXTENSOES,
@@ -90,6 +92,7 @@ object DisposicaoDaBarraDoNavegadorPorLarguraDaTela {
                 ControleDaBarraDoNavegador.CAMPO_TEXTO,
                 ControleDaBarraDoNavegador.BLOQUEIO_ANUNCIO,
                 ControleDaBarraDoNavegador.CAPTURA_TELA,
+                ControleDaBarraDoNavegador.ESTUDIO,
                 ControleDaBarraDoNavegador.CAPTURA_MIDIA,
                 ControleDaBarraDoNavegador.BUSCAR_NA_PAGINA,
                 ControleDaBarraDoNavegador.EXTENSOES,

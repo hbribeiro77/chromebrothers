@@ -589,6 +589,10 @@ function pintarCardPronto(el, c) {
     img.className = "poster-do-video";
     img.alt = "Prévia do vídeo #" + c.numero;
     img.src = c.previewDataUrl;
+    // Segurar e arrastar o pôster leva o vídeo (Estúdio, referências, Visualizador): o arquivo vai no data-cb-uri.
+    img.setAttribute("data-cb-uri", c.fileUrl);
+    img.setAttribute("data-cb-tipo", "video");
+    img.draggable = false;
     caixa.appendChild(img);
   } else {
     var vazio = document.createElement("div");

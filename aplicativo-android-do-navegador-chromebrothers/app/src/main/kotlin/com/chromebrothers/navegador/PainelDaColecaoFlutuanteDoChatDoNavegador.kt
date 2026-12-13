@@ -3572,6 +3572,8 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                 opcoes = opcoes || {};
                 var ehVideo = !!opcoes.video;
                 var uriToque = opcoes.uriToque || '';
+                // A página trata o próprio toque (ex.: card do gerador abre o vídeo ao lado).
+                var semToque = !!opcoes.semToque;
                 function destacarPorElemento() {
                   var u = uriToque || obterUri();
                   if (window.cbVizDestacarCarta && u) window.cbVizDestacarCarta(u);
@@ -3584,7 +3586,7 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                   }
                 }
                 function tentarToqueSimples() {
-                  if (emModoSelecao()) return;
+                  if (semToque || emModoSelecao()) return;
                   if (ehVideo) {
                     var vu = uriToque || obterUri();
                     if (vu && temBridge('abrirVideoNoPlayer')) {
@@ -3744,6 +3746,14 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                 });
               }
               function armarImg(img) {
+                if (img.getAttribute('data-cb-tipo') === 'video') {
+                  // Pôster de vídeo pronto num gerador: o arraste leva o próprio vídeo.
+                  armarGestosDeArraste(img, function () { return uriDeImg(img); }, {
+                    video: true,
+                    semToque: true,
+                  });
+                  return;
+                }
                 var carta = cartaDe(img);
                 if (carta && carta.getAttribute('data-tipo') === 'video') {
                   // Capa do vídeo na grade: toque abre o player; o arraste leva o vídeo (só o editor de vídeo recebe).
