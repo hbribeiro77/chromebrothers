@@ -3547,7 +3547,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         dialogo.setContentView(raiz)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.show()
-        val largura = (400 * resources.displayMetrics.density).toInt()
+        val largura = ModalEscuroDoNavegador.largura(this, 520)
         dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
@@ -3580,7 +3580,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         dialogo.setContentView(raiz)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.show()
-        val largura = (420 * resources.displayMetrics.density).toInt()
+        val largura = ModalEscuroDoNavegador.largura(this, 520)
         dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
@@ -8652,7 +8652,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         dialogo.setContentView(raiz)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.show()
-        dialogo.window?.setLayout((420 * resources.displayMetrics.density).toInt(), WindowManager.LayoutParams.WRAP_CONTENT)
+        dialogo.window?.setLayout(ModalEscuroDoNavegador.largura(this, 520), WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
     private fun capaDoDataUrl(dataUrl: String): android.graphics.Bitmap? {
@@ -8827,7 +8827,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         dialogo.setContentView(raiz)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.show()
-        val largura = (420 * resources.displayMetrics.density).toInt()
+        val largura = ModalEscuroDoNavegador.largura(this, 520)
         dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
         if (::painelDaColecao.isInitialized) {
             painelDaColecao.destacarCartaDoVisualizadorNasJanelas(uri)

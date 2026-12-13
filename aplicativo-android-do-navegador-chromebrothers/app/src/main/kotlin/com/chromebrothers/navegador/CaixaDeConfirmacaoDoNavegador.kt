@@ -52,8 +52,7 @@ object CaixaDeConfirmacaoDoNavegador {
         dialogo.setContentView(raiz)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.show()
-        val largura = (420 * activity.resources.displayMetrics.density).toInt()
-        dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
+        dialogo.window?.setLayout(ModalEscuroDoNavegador.largura(activity, 520), WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
     /** Mesmo modal, com um campo de texto já preenchido (ex.: nome do arquivo). Confirmar entrega o texto. */
@@ -100,8 +99,7 @@ object CaixaDeConfirmacaoDoNavegador {
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         dialogo.show()
-        val largura = (520 * activity.resources.displayMetrics.density).toInt()
-        dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
+        dialogo.window?.setLayout(ModalEscuroDoNavegador.largura(activity, 560), WindowManager.LayoutParams.WRAP_CONTENT)
         campo.requestFocus()
     }
 

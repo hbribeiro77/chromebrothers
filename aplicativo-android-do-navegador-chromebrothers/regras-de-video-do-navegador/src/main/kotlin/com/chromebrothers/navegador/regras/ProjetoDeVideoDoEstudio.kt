@@ -182,7 +182,7 @@ object EdicaoDoProjetoDeVideoDoEstudio {
             appendLine(
                 listOf(
                     "audio", a.id, a.uri, a.titulo, a.duracaoDaFonteMs, a.inicioMs, a.fimMs,
-                    a.posicaoMs, a.velocidade, a.volume, a.idDoClipe,
+                    a.posicaoMs, a.velocidade, a.volume, a.idDoClipe, a.faixa, a.clipeVinculado,
                 ).joinToString("\t") { cod(it.toString()) },
             )
         }
@@ -232,6 +232,9 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                             velocidade = campos[8].toFloat(),
                             volume = campos[9].toFloat(),
                             idDoClipe = campos[10],
+                            faixa = campos.getOrNull(11)?.toIntOrNull() ?: -1,
+                            // Projeto de antes do vínculo: o áudio separado de um clipe fica vinculado a ele.
+                            clipeVinculado = campos.getOrNull(12) ?: campos[10],
                         )
                     }.getOrNull()?.let { audios += it }
                 }

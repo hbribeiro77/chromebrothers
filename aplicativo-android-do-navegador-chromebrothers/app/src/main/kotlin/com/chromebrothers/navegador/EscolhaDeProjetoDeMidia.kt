@@ -73,7 +73,7 @@ object EscolhaDeProjetoDeMidia {
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         dialogo.show()
-        dialogo.window?.setLayout((520 * densidade).toInt(), WindowManager.LayoutParams.WRAP_CONTENT)
+        dialogo.window?.setLayout(ModalEscuroDoNavegador.largura(activity, 520), WindowManager.LayoutParams.WRAP_CONTENT)
         campo.requestFocus()
     }
 }

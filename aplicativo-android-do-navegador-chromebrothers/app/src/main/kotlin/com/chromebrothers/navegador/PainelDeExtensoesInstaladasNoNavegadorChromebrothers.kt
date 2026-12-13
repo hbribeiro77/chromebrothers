@@ -287,7 +287,7 @@ class PainelDeExtensoesInstaladasNoNavegadorChromebrothers(
         janela.setContentView(raiz)
         janela.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         janela.show()
-        val largura = (420 * activity.resources.displayMetrics.density).toInt()
+        val largura = ModalEscuroDoNavegador.largura(activity, 520)
         janela.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
         return janela
     }

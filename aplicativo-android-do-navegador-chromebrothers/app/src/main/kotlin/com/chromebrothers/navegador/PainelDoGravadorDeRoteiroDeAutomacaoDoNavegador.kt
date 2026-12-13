@@ -689,7 +689,7 @@ class PainelDoGravadorDeRoteiroDeAutomacaoDoNavegador(
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogoAtivo = dialogo
         dialogo.show()
-        dialogo.window?.setLayout((420 * densidade).toInt(), WindowManager.LayoutParams.WRAP_CONTENT)
+        dialogo.window?.setLayout(ModalEscuroDoNavegador.largura(activity, 520), WindowManager.LayoutParams.WRAP_CONTENT)
         // Prefere preview da primeira única; senão a primeira da lista
         val preview = candidatas.firstOrNull { it.matches == 1 } ?: candidatas.firstOrNull()
         preview?.let {
@@ -1114,7 +1114,7 @@ class PainelDoGravadorDeRoteiroDeAutomacaoDoNavegador(
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogoAtivo = dialogo
         dialogo.show()
-        dialogo.window?.setLayout((420 * densidade).toInt(), WindowManager.LayoutParams.WRAP_CONTENT)
+        dialogo.window?.setLayout(ModalEscuroDoNavegador.largura(activity, 520), WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
     private fun roteiroAtual(): RoteiroDeAutomacaoDaPagina? {

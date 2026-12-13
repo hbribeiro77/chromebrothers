@@ -511,6 +511,52 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
         data object Timeout : EsperaDaTarefaTopview()
     }
 
+    // ---- Ferramentas de criação do Board (ex.: separar áudio): orçar é grátis, enviar cobra ----
+
+    /**
+     * Chama uma ferramenta que recebe `{req: {...}}` com a sessão MCP pronta. Devolve o texto útil
+     * da resposta (a bruta vai para o diagnóstico); lança se o Topview recusar.
+     */
+    fun chamarFerramentaDeCriacao(nome: String, req: JSONObject): String {
+        check(sessao.temSessao()) { GeracaoDeVideoPeloTopviewNoChat.SEM_SESSAO }
+        return synchronized(travaMcp) {
+            garantirSessaoMcp()
+            val bruto = toolsCall(nome, JSONObject().put("req", req))
+            registrarDiag("criacao $nome req=$req -> ${bruto.take(6000)}")
+            val util = textoUtilDoToolsCall(bruto)
+            if (ehErroDeFerramenta(bruto)) error(util.ifBlank { "O Topview recusou ($nome)." })
+            util
+        }
+    }
+
+    /** Sobe um mp4/mov para usar numa criação do Board; devolve o storageKey. */
+    fun enviarArquivoParaCriacao(arquivo: File): String {
+        val extensao = arquivo.extension.lowercase().ifBlank { "mp4" }
+        val resposta = chamarFerramentaDeCriacao(TOOL_PREPARE_CREATION_UPLOAD, JSONObject().put("extension", extensao))
+        val uploadUrl = extrairCampo(resposta, "uploadUrl") ?: extrairCampo(resposta, "upload_url")
+            ?: error("O Topview não devolveu para onde enviar o arquivo.\n${resposta.take(300)}")
+        val storageKey = extrairCampo(resposta, "storageKey") ?: extrairCampo(resposta, "storage_key")
+            ?: error("O Topview não devolveu o storageKey do envio.\n${resposta.take(300)}")
+        val mime = if (extensao == "mov") "video/quicktime" else "video/mp4"
+        val ok = http.newCall(
+            Request.Builder().url(uploadUrl).header("Content-Type", mime).put(arquivo.asRequestBody(mime.toMediaType())).build(),
+        ).execute().use { resp ->
+            registrarDiag("PUT criacao HTTP ${resp.code}")
+            resp.isSuccessful
+        }
+        if (!ok) error("O envio do arquivo para o Topview falhou.")
+        return storageKey
+    }
+
+    /** Baixa um resultado (url do Topview) para [destino]. */
+    fun baixarParaArquivo(url: String, destino: File): Boolean {
+        val bytes = runCatching { baixarBytes(url) }.getOrNull() ?: return false
+        if (bytes.isEmpty()) return false
+        destino.parentFile?.mkdirs()
+        destino.writeBytes(bytes)
+        return true
+    }
+
     private fun extrairCampo(bruto: String, chave: String): String? {
         Regex(""""$chave"\s*:\s*"([^"]+)"""").find(bruto)?.groupValues?.getOrNull(1)
             ?.takeIf { it.isNotBlank() }?.let { return it }
@@ -837,6 +883,11 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
         /** Pedidos por tarefa quando o geral falha (os nomes vêm do schema da ferramenta). */
         private val TAREFAS_DE_VIDEO = listOf("text_to_video", "image_to_video", "omni_reference")
         const val TOOL_QUERY_TASK = "topview_query_task"
+        const val TOOL_PREPARE_CREATION_UPLOAD = "topview_prepare_creation_upload"
+        const val TOOL_GET_CREATION_OPTIONS = "topview_get_creation_options"
+        const val TOOL_QUOTE_CREATION = "topview_quote_creation"
+        const val TOOL_SUBMIT_CREATION = "topview_submit_creation"
+        const val TOOL_SHOW_CREATION = "topview_show_creation"
         const val TOOL_UPLOAD_CREDENTIAL = "ta_upload_credential"
         const val TOOL_UPLOAD_CHECK = "ta_upload_check_file"
         const val TASK_TEXT_TO_VIDEO = MontagemDoPedidoDeVideoTopviewComReferenciasOmni.TASK_TEXT_TO_VIDEO

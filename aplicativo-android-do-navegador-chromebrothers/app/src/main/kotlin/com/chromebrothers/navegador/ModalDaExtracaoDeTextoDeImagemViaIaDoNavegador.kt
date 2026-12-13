@@ -144,7 +144,7 @@ class ModalDaExtracaoDeTextoDeImagemViaIaDoNavegador(
     private fun exibir(dialogo: Dialog) {
         if (activity.isFinishing || activity.isDestroyed) return
         if (!dialogo.isShowing) dialogo.show()
-        val largura = (420 * activity.resources.displayMetrics.density).toInt()
+        val largura = ModalEscuroDoNavegador.largura(activity, 520)
         dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
     }
 

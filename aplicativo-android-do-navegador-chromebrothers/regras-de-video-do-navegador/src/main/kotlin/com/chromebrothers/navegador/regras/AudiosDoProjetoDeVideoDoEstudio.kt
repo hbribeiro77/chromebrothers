@@ -23,7 +23,19 @@ data class AudioDoProjetoDeVideo(
     val volume: Float = 1f,
     /** Clipe de onde o áudio foi separado ("" = veio de fora): "Juntar de volta" devolve a ele. */
     val idDoClipe: String = "",
+    /**
+     * Faixa em que o bloco fica (0 = a de cima); -1 = a primeira livre. Fica gravada para o bloco
+     * não trocar de lugar com os outros ao ser arrastado.
+     */
+    val faixa: Int = -1,
+    /**
+     * Clipe a que o bloco está vinculado ("" = solto). Vinculado, o bloco não arrasta e acompanha o
+     * clipe quando ele muda de lugar na linha do tempo (para o som não sair de sincronia com a imagem).
+     */
+    val clipeVinculado: String = "",
 ) {
+    val vinculado get() = clipeVinculado.isNotEmpty()
+
     val duracaoDoTrechoMs get() = (fimMs - inicioMs).coerceAtLeast(0L)
     val duracaoNaLinhaMs get() = (duracaoDoTrechoMs / velocidade.toDouble()).roundToLong()
     val fimNaLinhaMs get() = posicaoMs + duracaoNaLinhaMs
@@ -57,6 +69,7 @@ object EdicaoDosAudiosDoProjetoDeVideo {
             posicaoMs = EdicaoDoProjetoDeVideoDoEstudio.inicioNaLinhaMs(p, indice),
             velocidade = c.velocidade,
             idDoClipe = c.id,
+            clipeVinculado = c.id,
         )
         val clipes = p.clipes.toMutableList().apply { this[indice] = c.copy(semAudio = true) }
         return p.copy(clipes = clipes, audios = p.audios + audio)
@@ -80,16 +93,82 @@ object EdicaoDosAudiosDoProjetoDeVideo {
         p.copy(audios = p.audios + audio.copy(posicaoMs = audio.posicaoMs.coerceAtLeast(0L)))
 
     fun mover(p: ProjetoDeVideoDoEstudio, indice: Int, posicaoMs: Long): ProjetoDeVideoDoEstudio {
+        val fixo = fixarFaixas(p)
+        val a = fixo.audios.getOrNull(indice) ?: return p
+        return trocar(fixo, indice, a.copy(posicaoMs = posicaoMs.coerceAtLeast(0L)))
+    }
+
+    /**
+     * Vincula o bloco ao clipe de onde ele saiu ou, sem esse, ao clipe sob o início dele.
+     * null: não há clipe para vincular.
+     */
+    fun vincular(p: ProjetoDeVideoDoEstudio, indice: Int): ProjetoDeVideoDoEstudio? {
+        val a = p.audios.getOrNull(indice) ?: return null
+        val clipe = p.clipes.firstOrNull { it.id == a.idDoClipe }?.id
+            ?: EdicaoDoProjetoDeVideoDoEstudio.localizar(p, a.posicaoMs)?.let { p.clipes[it.indice].id }
+            ?: return null
+        return trocar(p, indice, a.copy(clipeVinculado = clipe))
+    }
+
+    fun desvincular(p: ProjetoDeVideoDoEstudio, indice: Int): ProjetoDeVideoDoEstudio {
         val a = p.audios.getOrNull(indice) ?: return p
-        return trocar(p, indice, a.copy(posicaoMs = posicaoMs.coerceAtLeast(0L)))
+        return trocar(p, indice, a.copy(clipeVinculado = ""))
+    }
+
+    /** Instante da linha do tempo em que o ms 0 do arquivo do clipe cairia (a "origem" da imagem dele). */
+    private fun origemDoClipe(p: ProjetoDeVideoDoEstudio, id: String): Double? {
+        val i = p.clipes.indexOfFirst { it.id == id }
+        if (i < 0) return null
+        val c = p.clipes[i]
+        return EdicaoDoProjetoDeVideoDoEstudio.inicioNaLinhaMs(p, i) - c.inicioMs / c.velocidade.toDouble()
+    }
+
+    /**
+     * Depois de mexer nos clipes ([antes] → [depois]): cada bloco vinculado anda o mesmo tanto que a imagem
+     * do seu clipe andou. A posição sai do bloco de [antes] (quem já andou ao vivo não anda de novo). Se o
+     * bloco passaria do começo da linha do tempo, o pedaço que sobra para trás é aparado. Clipe excluído:
+     * o bloco fica onde está, solto.
+     */
+    fun acompanharClipes(antes: ProjetoDeVideoDoEstudio, depois: ProjetoDeVideoDoEstudio): ProjetoDeVideoDoEstudio {
+        if (depois.audios.none { it.vinculado }) return depois
+        var mudou = false
+        val audios = depois.audios.map { a ->
+            if (!a.vinculado) return@map a
+            val origemDepois = origemDoClipe(depois, a.clipeVinculado)
+            if (origemDepois == null) {
+                mudou = true
+                return@map a.copy(clipeVinculado = "")
+            }
+            val origemAntes = origemDoClipe(antes, a.clipeVinculado) ?: return@map a
+            val delta = Math.round(origemDepois - origemAntes)
+            if (delta == 0L) return@map a
+            val base = antes.audios.firstOrNull { it.id == a.id } ?: a
+            var posicao = base.posicaoMs + delta
+            var inicio = a.inicioMs
+            if (posicao < 0) {
+                inicio = (inicio + Math.round(-posicao * a.velocidade.toDouble())).coerceAtMost(a.fimMs - MINIMO)
+                posicao = 0
+            }
+            mudou = true
+            a.copy(posicaoMs = posicao, inicioMs = inicio.coerceAtLeast(0L))
+        }
+        return if (mudou) depois.copy(audios = audios) else depois
+    }
+
+    /** Grava em cada bloco a faixa em que ele está agora (antes de mexer, para nada trocar de lugar). */
+    fun fixarFaixas(p: ProjetoDeVideoDoEstudio): ProjetoDeVideoDoEstudio {
+        val f = faixas(p)
+        if (p.audios.indices.all { p.audios[it].faixa == f[it] }) return p
+        return p.copy(audios = p.audios.mapIndexed { i, a -> a.copy(faixa = f[i]) })
     }
 
     /**
      * Novo início/fim (ms do arquivo). Aparar o início mexe a posição junto, para o fim do bloco
      * ficar parado na linha do tempo (como aparar pela alça esquerda).
      */
-    fun aparar(p: ProjetoDeVideoDoEstudio, indice: Int, inicioMs: Long? = null, fimMs: Long? = null): ProjetoDeVideoDoEstudio {
-        val a = p.audios.getOrNull(indice) ?: return p
+    fun aparar(p0: ProjetoDeVideoDoEstudio, indice: Int, inicioMs: Long? = null, fimMs: Long? = null): ProjetoDeVideoDoEstudio {
+        val p = fixarFaixas(p0)
+        val a = p.audios.getOrNull(indice) ?: return p0
         var inicio = a.inicioMs
         var fim = a.fimMs
         var posicao = a.posicaoMs
@@ -119,6 +198,12 @@ object EdicaoDosAudiosDoProjetoDeVideo {
     fun remover(p: ProjetoDeVideoDoEstudio, indice: Int): ProjetoDeVideoDoEstudio =
         if (indice !in p.audios.indices) p else p.copy(audios = p.audios.toMutableList().apply { removeAt(indice) })
 
+    /** Troca o bloco [indice] por [novos] (ex.: a voz e o fundo separados dele), no mesmo lugar da lista. */
+    fun trocarPor(p: ProjetoDeVideoDoEstudio, indice: Int, novos: List<AudioDoProjetoDeVideo>): ProjetoDeVideoDoEstudio {
+        if (indice !in p.audios.indices || novos.isEmpty()) return p
+        return p.copy(audios = p.audios.toMutableList().apply { removeAt(indice); addAll(indice, novos) })
+    }
+
     /** A cópia entra logo depois do original na linha do tempo (sem ligação com o clipe). */
     fun duplicar(p: ProjetoDeVideoDoEstudio, indice: Int, novoId: String): ProjetoDeVideoDoEstudio {
         val a = p.audios.getOrNull(indice) ?: return p
@@ -135,21 +220,32 @@ object EdicaoDosAudiosDoProjetoDeVideo {
      * Em que faixa cada bloco fica (mesma ordem de [ProjetoDeVideoDoEstudio.audios]): blocos que se
      * sobrepõem vão para faixas diferentes; cada bloco na primeira faixa livre na posição dele.
      */
+    /**
+     * Faixa de cada bloco. Quem tem faixa gravada fica nela (se não bater em outro); os demais vão para a
+     * primeira faixa livre, na ordem em que começam. Faixas vazias no meio somem (as de baixo sobem).
+     */
     fun faixas(p: ProjetoDeVideoDoEstudio): List<Int> {
-        val faixaDe = IntArray(p.audios.size)
-        val fimDaFaixa = mutableListOf<Long>()
-        p.audios.indices.sortedWith(compareBy({ p.audios[it].posicaoMs }, { it })).forEach { i ->
-            val a = p.audios[i]
-            val livre = fimDaFaixa.indexOfFirst { it <= a.posicaoMs }
-            if (livre >= 0) {
-                faixaDe[i] = livre
-                fimDaFaixa[livre] = a.fimNaLinhaMs
-            } else {
-                faixaDe[i] = fimDaFaixa.size
-                fimDaFaixa += a.fimNaLinhaMs
-            }
+        val faixaDe = IntArray(p.audios.size) { -1 }
+        val ocupadas = mutableListOf<MutableList<AudioDoProjetoDeVideo>>()
+        fun livre(f: Int, a: AudioDoProjetoDeVideo) =
+            ocupadas.getOrNull(f)?.none { o -> a.posicaoMs < o.fimNaLinhaMs && o.posicaoMs < a.fimNaLinhaMs } ?: true
+        fun por(i: Int, f: Int) {
+            while (ocupadas.size <= f) ocupadas += mutableListOf<AudioDoProjetoDeVideo>()
+            ocupadas[f] += p.audios[i]
+            faixaDe[i] = f
         }
-        return faixaDe.toList()
+        p.audios.indices.filter { p.audios[it].faixa >= 0 }.forEach { i ->
+            if (livre(p.audios[i].faixa, p.audios[i])) por(i, p.audios[i].faixa)
+        }
+        p.audios.indices.filter { faixaDe[it] < 0 }
+            .sortedWith(compareBy({ p.audios[it].posicaoMs }, { it }))
+            .forEach { i ->
+                var f = 0
+                while (!livre(f, p.audios[i])) f++
+                por(i, f)
+            }
+        val usadas = faixaDe.toSortedSet().toList()
+        return faixaDe.map { usadas.indexOf(it) }
     }
 
     fun numeroDeFaixas(p: ProjetoDeVideoDoEstudio): Int = faixas(p).maxOrNull()?.plus(1) ?: 0

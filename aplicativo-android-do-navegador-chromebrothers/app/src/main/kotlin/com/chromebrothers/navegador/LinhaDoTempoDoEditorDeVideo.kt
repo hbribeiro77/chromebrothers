@@ -20,6 +20,7 @@ import android.view.View
 import android.widget.OverScroller
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
+import com.chromebrothers.navegador.regras.ImaDaLinhaDoTempoDoEstudio
 import com.chromebrothers.navegador.regras.ProjetoDeVideoDoEstudio
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -47,6 +48,10 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         fun aoApararAudio(indice: Int, inicioMs: Long?, fimMs: Long?): ProjetoDeVideoDoEstudio
         /** Soltou o bloco (depois de mover ou aparar). */
         fun aoTerminarDeMexerNoAudio(indice: Int)
+        /** Toque longo num bloco de áudio (já fica selecionado). */
+        fun aoSegurarAudio(indice: Int) = Unit
+        /** Tentou arrastar um bloco vinculado ao vídeo (ele não sai do lugar). */
+        fun aoTentarMoverAudioVinculado(indice: Int) = Unit
     }
 
     var ouvinte: Ouvinte? = null
@@ -84,6 +89,28 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
 
     /** Sempre ao menos uma faixa à mostra: vazia, ela é o lugar de soltar áudio. */
     private fun faixasVisiveis(): Int = maxOf(1, (faixasDosAudios.maxOrNull() ?: -1) + 1)
+
+    /** Posicionamento magnético ao arrastar/aparar (ver [ImaDaLinhaDoTempoDoEstudio]). */
+    var ima = true
+
+    /** Onde a borda grudou (linha de guia enquanto arrasta). */
+    private var guiaMs: Long? = null
+        set(valor) {
+            if (field == valor) return
+            if (valor != null) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            field = valor
+            invalidate()
+        }
+
+    /** Alcance do ímã: 10dp na tela, no zoom de agora. */
+    private val limiarDoImaMs get() = (10f * d / pxPorMs).toLong().coerceAtLeast(1L)
+
+    private fun encaixarBorda(msNaLinha: Long, pontos: () -> List<Long>): Long {
+        if (!ima) return msNaLinha
+        val e = ImaDaLinhaDoTempoDoEstudio.encaixarBorda(msNaLinha, pontos(), limiarDoImaMs)
+        guiaMs = e.guiaMs
+        return e.valor
+    }
 
     /** Ponto (ms) onde um vídeo/áudio arrastado entraria na faixa de áudio; null: fora dela. */
     var marcaDeAudioMs: Long? = null
@@ -297,6 +324,15 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         }
         val meio = width / 2f
         canvas.drawLine(meio, alturaDaRegua, meio, height.toFloat(), tintaDaAgulha)
+        guiaMs?.let { ms ->
+            val x = xDe(ms)
+            canvas.drawLine(x, alturaDaRegua, x, height.toFloat(), tintaDaGuia)
+        }
+    }
+
+    private val tintaDaGuia = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#F5C518")
+        strokeWidth = 2f * d
     }
 
     private fun desenharFaixasDeAudio(canvas: Canvas) {
@@ -324,7 +360,8 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
                 }
                 canvas.save()
                 canvas.clipRect(retangulo)
-                canvas.drawText("♪ ${a.titulo.replace(ESPACOS, " ")}$volume", maxOf(retangulo.left, 0f) + 6f * d, topo + 13f * d, tintaDoTextoDoAudio)
+                val marca = if (a.vinculado) "🔒" else "♪"
+                canvas.drawText("$marca ${a.titulo.replace(ESPACOS, " ")}$volume", maxOf(retangulo.left, 0f) + 6f * d, topo + 13f * d, tintaDoTextoDoAudio)
                 canvas.restore()
             }
         }
@@ -444,6 +481,10 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
     private var mexendoNoAudio: ParteDoAudio? = null
     private var mexeuNoAudio = false
     private var msDoToqueNoAudio = 0L
+    /** Bloco no começo do gesto (o ímã das alças calcula a borda a partir dele). */
+    private var audioNoToque: com.chromebrothers.navegador.regras.AudioDoProjetoDeVideo? = null
+    /** O toque começou no corpo de um bloco vinculado: avisa uma vez se o dedo andar. */
+    private var avisarVinculado: Int? = null
 
     private fun toqueNoAudioSelecionado(x: Float, y: Float): ParteDoAudio? {
         val i = audioSelecionado ?: return null
@@ -505,7 +546,33 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             return true
         }
 
+        override fun onLongPress(e: MotionEvent) {
+            // O arraste do bloco selecionado não passa os MOVE ao detector: o "longo" dispararia no meio dele.
+            if (mexeuNoAudio || aparando != null || pinca.isInProgress) return
+            if (e.y < topoDoAudio - espacoEntreFaixas) return
+            val faixa = ((e.y - topoDoAudio) / (alturaDoAudio + espacoEntreFaixas)).toInt().coerceAtLeast(0)
+            val indice = EdicaoDosAudiosDoProjetoDeVideo.indiceEm(projeto, msDe(e.x), faixa) ?: return
+            mexendoNoAudio = null
+            if (audioSelecionado != indice) {
+                audioSelecionado = indice
+                if (selecionado != null) {
+                    selecionado = null
+                    ouvinte?.aoSelecionar(null)
+                }
+                ouvinte?.aoSelecionarAudio(indice)
+                invalidate()
+            }
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            ouvinte?.aoSegurarAudio(indice)
+        }
+
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            avisarVinculado?.let { i ->
+                if (abs(e2.x - xAoComecar) > 6f * d) {
+                    avisarVinculado = null
+                    ouvinte?.aoTentarMoverAudioVinculado(i)
+                }
+            }
             if (pinca.isInProgress || aparando != null || mexendoNoAudio != null) return false
             if (abs(e2.x - xAoComecar) < 2f * d) return true
             navegarPara(posicaoMs + (dx / pxPorMs).roundToLong())
@@ -557,11 +624,20 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         parent?.requestDisallowInterceptTouchEvent(true)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) guiaMs = null
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 xAoComecar = event.x
                 mexeuNoAudio = false
+                guiaMs = null
+                avisarVinculado = null
                 mexendoNoAudio = toqueNoAudioSelecionado(event.x, event.y)
+                audioNoToque = audioSelecionado?.let { projeto.audios.getOrNull(it) }
+                if (mexendoNoAudio == ParteDoAudio.CORPO && audioNoToque?.vinculado == true) {
+                    // Vinculado ao vídeo: o corpo não arrasta (o dedo navega); as alças continuam aparando.
+                    mexendoNoAudio = null
+                    avisarVinculado = audioSelecionado
+                }
                 val alca = if (mexendoNoAudio != null) null else alcaEm(event.x, event.y)
                 if (mexendoNoAudio != null) {
                     val a = projeto.audios[audioSelecionado!!]
@@ -587,10 +663,32 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
                     mexeuNoAudio = true
                     val deltaNaLinha = ((event.x - xAoComecar) / pxPorMs).roundToLong()
                     val deltaNaFonte = (deltaNaLinha * a.velocidade).roundToLong()
+                    val inicial = audioNoToque ?: a
+                    val pontos = { ImaDaLinhaDoTempoDoEstudio.pontos(projeto, semOAudio = i, agulhaMs = posicaoMs) }
+                    val v = a.velocidade.toDouble()
                     projeto = when (mexendoNoAudio) {
-                        ParteDoAudio.INICIO -> ouvinte?.aoApararAudio(i, msDoToqueNoAudio + deltaNaFonte, null)
-                        ParteDoAudio.FIM -> ouvinte?.aoApararAudio(i, null, msDoToqueNoAudio + deltaNaFonte)
-                        else -> ouvinte?.aoMoverAudio(i, msDoToqueNoAudio + deltaNaLinha)
+                        ParteDoAudio.INICIO -> {
+                            // Borda esquerda na linha do tempo ↔ início no arquivo.
+                            val novo = msDoToqueNoAudio + deltaNaFonte
+                            val borda = inicial.posicaoMs + ((novo - inicial.inicioMs) / v).roundToLong()
+                            val encaixada = encaixarBorda(borda, pontos)
+                            ouvinte?.aoApararAudio(i, inicial.inicioMs + ((encaixada - inicial.posicaoMs) * v).roundToLong(), null)
+                        }
+                        ParteDoAudio.FIM -> {
+                            val novo = msDoToqueNoAudio + deltaNaFonte
+                            val borda = a.posicaoMs + ((novo - a.inicioMs) / v).roundToLong()
+                            val encaixada = encaixarBorda(borda, pontos)
+                            ouvinte?.aoApararAudio(i, null, a.inicioMs + ((encaixada - a.posicaoMs) * v).roundToLong())
+                        }
+                        else -> {
+                            var alvo = msDoToqueNoAudio + deltaNaLinha
+                            if (ima) {
+                                val e = ImaDaLinhaDoTempoDoEstudio.encaixarBloco(alvo, a.duracaoNaLinhaMs, pontos(), limiarDoImaMs)
+                                alvo = e.valor
+                                guiaMs = e.guiaMs
+                            }
+                            ouvinte?.aoMoverAudio(i, alvo)
+                        }
                     } ?: projeto
                     invalidate()
                 }
@@ -598,7 +696,21 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             } else aparando?.let { i ->
                 val c = projeto.clipes.getOrNull(i) ?: return@let
                 val deltaMs = ((event.x - xAoComecar) / pxPorMs * c.velocidade).roundToLong()
-                val alvo = msDoToqueAoAparar + deltaMs
+                var alvo = msDoToqueAoAparar + deltaMs
+                if (!aparandoNoInicio) {
+                    // Borda direita do clipe: gruda nas emendas de antes e nos blocos de áudio que não andam junto.
+                    val inicioDoClipe = EdicaoDoProjetoDeVideoDoEstudio.inicioNaLinhaMs(projeto, i)
+                    val v = c.velocidade.toDouble()
+                    val borda = inicioDoClipe + ((alvo - c.inicioMs) / v).roundToLong()
+                    val depois = projeto.clipes.drop(i + 1).map { it.id }.toSet()
+                    val encaixada = encaixarBorda(borda) {
+                        ImaDaLinhaDoTempoDoEstudio.pontos(
+                            projeto.copy(audios = projeto.audios.filter { it.clipeVinculado !in depois }),
+                            ateOClipe = i,
+                        )
+                    }
+                    alvo = c.inicioMs + ((encaixada - inicioDoClipe) * v).roundToLong()
+                }
                 projeto = if (aparandoNoInicio) {
                     ouvinte?.aoAparar(i, alvo, null) ?: projeto
                 } else {

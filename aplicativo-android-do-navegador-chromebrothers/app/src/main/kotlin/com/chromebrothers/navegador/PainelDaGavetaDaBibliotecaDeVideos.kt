@@ -2959,7 +2959,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
             }, 300)
         }
         dialogo.show()
-        val largura = (420 * activity.resources.displayMetrics.density).toInt()
+        val largura = ModalEscuroDoNavegador.largura(activity, 520)
         dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
@@ -3098,7 +3098,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN)
         dialogo.show()
-        val largura = (420 * activity.resources.displayMetrics.density).toInt()
+        val largura = ModalEscuroDoNavegador.largura(activity, 520)
         dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
@@ -3660,7 +3660,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         redesenhar()
         dialogo.setContentView(corpo)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dialogo.window?.setLayout(dp(380f), ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialogo.window?.setLayout(ModalEscuroDoNavegador.largura(activity, 560), ViewGroup.LayoutParams.WRAP_CONTENT)
         dialogo.show()
     }
 
@@ -3827,7 +3827,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         dialogo.setContentView(raiz)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.show()
-        val largura = (420 * activity.resources.displayMetrics.density).toInt()
+        val largura = ModalEscuroDoNavegador.largura(activity, 520)
         dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
@@ -4267,7 +4267,7 @@ class PainelDaGavetaDaBibliotecaDeVideos(
         dialogo.setContentView(raiz)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.show()
-        val largura = (420 * densidade).toInt()
+        val largura = ModalEscuroDoNavegador.largura(activity, 520)
         dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
     }
 

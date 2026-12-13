@@ -43,7 +43,7 @@ class MenuDoToqueLongoNoVideoDaPaginaDoNavegadorChromebrothers(
         dialogo.setContentView(raiz)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.show()
-        val largura = (420 * activity.resources.displayMetrics.density).toInt()
+        val largura = ModalEscuroDoNavegador.largura(activity, 520)
         dialogo.window?.setLayout(largura, WindowManager.LayoutParams.WRAP_CONTENT)
     }
 }

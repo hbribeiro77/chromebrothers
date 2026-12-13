@@ -93,6 +93,14 @@ class EditorDeVideoDoEstudio(
     private val botaoDesfazer = botaoDeIcone(R.drawable.icone_estudio_desfazer, R.string.estudio_desfazer) { desfazer() }
     private val botaoRefazer = botaoDeIcone(R.drawable.icone_estudio_refazer, R.string.estudio_refazer) { refazer() }
     private val botaoProporcao = botaoDeTexto("") { escolherProporcao(it) }
+    private val preferencias = activity.getSharedPreferences("estudio-editor-de-video", android.content.Context.MODE_PRIVATE)
+    private val botaoIma = botaoDeTexto("🧲 " + activity.getString(R.string.estudio_ima)) {
+        linha.ima = !linha.ima
+        preferencias.edit().putBoolean("ima", linha.ima).apply()
+        estiloDoIma()
+        Toast.makeText(activity, if (linha.ima) R.string.estudio_ima_ligado else R.string.estudio_ima_desligado, Toast.LENGTH_SHORT).show()
+    }
+    private var botaoVinculo: Button? = null
     private val botaoExportar = botaoDeTexto(activity.getString(R.string.estudio_exportar_video), destaque = true) { escolherDestinoDaExportacao() }
     private val moldura = AspectRatioFrameLayout(activity)
     /** Trocada a cada player novo (ver [trocarSuperficie]). */
@@ -126,7 +134,8 @@ class EditorDeVideoDoEstudio(
 
             override fun aoAparar(indice: Int, inicioMs: Long?, fimMs: Long?): ProjetoDeVideoDoEstudio {
                 if (aparandoDesde == null) aparandoDesde = projeto
-                projeto = E.aparar(projeto, indice, inicioMs, fimMs)
+                // Os áudios vinculados andam junto já durante o gesto.
+                projeto = EA.acompanharClipes(projeto, E.aparar(projeto, indice, inicioMs, fimMs))
                 atualizarTempo()
                 return projeto
             }
@@ -140,6 +149,12 @@ class EditorDeVideoDoEstudio(
             }
 
             override fun aoSelecionarAudio(indice: Int?) = atualizarFerramentas()
+
+            override fun aoSegurarAudio(indice: Int) = escolherSeparacaoDeSons(indice)
+
+            override fun aoTentarMoverAudioVinculado(indice: Int) {
+                Toast.makeText(activity, R.string.estudio_audio_vinculado_nao_move, Toast.LENGTH_SHORT).show()
+            }
 
             override fun aoMoverAudio(indice: Int, posicaoMs: Long): ProjetoDeVideoDoEstudio {
                 if (aparandoDesde == null) aparandoDesde = projeto
@@ -381,11 +396,13 @@ class EditorDeVideoDoEstudio(
 
     /** Toda mudança passa por aqui: desfazer, prévia, linha do tempo e gravação. */
     private fun aplicar(
-        novo: ProjetoDeVideoDoEstudio,
+        mudanca: ProjetoDeVideoDoEstudio,
         posicaoMs: Long = linha.posicaoMs,
         selecionar: Int? = linha.selecionado,
         audio: Int? = linha.audioSelecionado,
     ) {
+        // Mexeu nos clipes: os áudios vinculados acompanham a imagem do clipe deles.
+        val novo = EA.acompanharClipes(projeto, mudanca)
         if (novo == projeto) return
         desfazer.addLast(projeto)
         while (desfazer.size > 60) desfazer.removeFirst()
@@ -792,26 +809,7 @@ class EditorDeVideoDoEstudio(
 
     private fun escolherDestinoDaExportacao() {
         if (projeto.clipes.isEmpty() || exportacao.exportando()) return
-        val dialogo = Dialog(activity)
-        val caixa = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(20), dp(24), dp(12))
-            background = GradientDrawable().apply {
-                cornerRadius = 16f * d
-                setColor(Color.parseColor("#1C2028"))
-            }
-        }
-        caixa.addView(
-            TextView(activity).apply {
-                setText(R.string.estudio_exportar_para)
-                setTextColor(Color.parseColor("#F4F7FB"))
-                textSize = 18f
-                setPadding(0, 0, 0, dp(10))
-            },
-        )
-        val parametros = {
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) }
-        }
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_exportar_para))
         // Marcações do Visualizador de mídia: projeto (padrão = o ativo) e favorito.
         CatalogoDaMidiaNoAparelho.iniciar(activity)
         var projetoEscolhido: String? = CatalogoDaMidiaNoAparelho.projetoAtivo()?.id
@@ -840,54 +838,37 @@ class EditorDeVideoDoEstudio(
             menu.show()
         }
         mostrarProjeto()
-        caixa.addView(botaoDoProjeto, parametros())
         val favorito = android.widget.CheckBox(activity).apply {
             text = "★ Marcar como favorito"
+            textSize = 15f
             setTextColor(Color.parseColor("#F4F7FB"))
             buttonTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#8AB4F8"))
         }
-        caixa.addView(favorito, parametros().apply { bottomMargin = dp(12) })
-        caixa.addView(
-            botaoDeTexto(activity.getString(R.string.estudio_exportar_para_a_biblioteca), destaque = true) {
-                dialogo.dismiss()
-                exportar(paraAGaleria = false, projetoId = projetoEscolhido, favorito = favorito.isChecked)
-            },
-            parametros(),
-        )
-        caixa.addView(
-            botaoDeTexto(activity.getString(R.string.estudio_exportar_para_a_galeria), destaque = true) {
-                dialogo.dismiss()
-                exportar(paraAGaleria = true, projetoId = projetoEscolhido, favorito = favorito.isChecked)
-            },
-            parametros(),
-        )
-        caixa.addView(
-            botaoDeTexto(activity.getString(R.string.cancelar_caixa_do_editor)) { dialogo.dismiss() },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.END
-                topMargin = dp(4)
+        // Projeto e favorito lado a lado, numa linha só.
+        modal.corpo.addView(
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(botaoDoProjeto, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)).apply { marginEnd = dp(16) })
+                addView(favorito)
             },
         )
-        dialogo.setContentView(caixa)
-        dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dialogo.show()
+        modal.botao(activity.getString(R.string.cancelar_caixa_do_editor))
+        modal.botao(activity.getString(R.string.estudio_exportar_para_a_galeria), ModalEscuroDoNavegador.Botao.PRINCIPAL) {
+            exportar(paraAGaleria = true, projetoId = projetoEscolhido, favorito = favorito.isChecked)
+        }
+        modal.botao(activity.getString(R.string.estudio_exportar_para_a_biblioteca), ModalEscuroDoNavegador.Botao.PRINCIPAL) {
+            exportar(paraAGaleria = false, projetoId = projetoEscolhido, favorito = favorito.isChecked)
+        }
+        modal.mostrar()
     }
 
     private fun exportar(paraAGaleria: Boolean, projetoId: String?, favorito: Boolean) {
         if (projeto.clipes.isEmpty() || exportacao.exportando()) return
         player?.pause()
-        val dialogo = Dialog(activity)
-        dialogo.setCancelable(false)
-        val caixa = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(20), dp(24), dp(12))
-            background = GradientDrawable().apply {
-                cornerRadius = 16f * d
-                setColor(Color.parseColor("#1C2028"))
-            }
-        }
-        val texto = TextView(activity).apply {
-            text = activity.getString(R.string.estudio_exportando, 0)
+        val modal = ModalEscuroDoNavegador(activity, null)
+        val dialogo = modal.dialogo
+        val texto = modal.mensagem(activity.getString(R.string.estudio_exportando, 0)).apply {
             setTextColor(Color.parseColor("#F4F7FB"))
             textSize = 16f
         }
@@ -895,21 +876,9 @@ class EditorDeVideoDoEstudio(
             max = 100
             progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#8AB4F8"))
         }
-        caixa.addView(texto)
-        caixa.addView(barra, LinearLayout.LayoutParams(dp(280), ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
-        caixa.addView(
-            botaoDeTexto(activity.getString(R.string.cancelar_caixa_do_editor)) {
-                exportacao.cancelar()
-                dialogo.dismiss()
-            },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.END
-                topMargin = dp(8)
-            },
-        )
-        dialogo.setContentView(caixa)
-        dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dialogo.show()
+        modal.corpo.addView(barra, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) })
+        modal.botao(activity.getString(R.string.cancelar_caixa_do_editor)) { exportacao.cancelar() }
+        modal.mostrar(cancelavel = false)
         val nome = activity.getString(R.string.estudio_titulo_do_video_exportado, SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(Date()))
         exportacao.exportar(
             projeto,
@@ -1022,6 +991,8 @@ class EditorDeVideoDoEstudio(
         fileiraDosClipes?.visibility = if (audio == null) View.VISIBLE else View.GONE
         fileiraDoAudio?.visibility = if (audio == null) View.GONE else View.VISIBLE
         botaoJuntarAudio?.visibility = if (audio != null && EA.podeJuntar(projeto, audio)) View.VISIBLE else View.GONE
+        val vinculado = audio?.let { projeto.audios.getOrNull(it)?.vinculado } == true
+        botaoVinculo?.text = activity.getString(if (vinculado) R.string.estudio_desvincular else R.string.estudio_vincular)
     }
 
     private fun atualizarTempo() {
@@ -1042,6 +1013,9 @@ class EditorDeVideoDoEstudio(
         topo.addView(titulo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         topo.addView(botaoDesfazer)
         topo.addView(botaoRefazer)
+        linha.ima = preferencias.getBoolean("ima", true)
+        estiloDoIma()
+        topo.addView(botaoIma, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
         topo.addView(botaoProporcao, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
         topo.addView(botaoExportar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
         vista.addView(topo)
@@ -1131,6 +1105,15 @@ class EditorDeVideoDoEstudio(
 
     // ---- faixa de áudio ----
 
+    /** Ligado: preenchido em azul (como os botões de destaque); desligado: discreto. */
+    private fun estiloDoIma() {
+        botaoIma.setTextColor(Color.parseColor(if (linha.ima) "#121418" else "#8A9099"))
+        botaoIma.background = GradientDrawable().apply {
+            cornerRadius = 18f * d
+            setColor(Color.parseColor(if (linha.ima) "#8AB4F8" else "#22262E"))
+        }
+    }
+
     private fun montarFerramentasDoAudio(): View {
         val fileira = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1150,7 +1133,23 @@ class EditorDeVideoDoEstudio(
                 aplicar(novo, audio = i + 1)
             }
         }
+        botaoVinculo = ferramenta(R.string.estudio_desvincular) { i, _ ->
+            val a = projeto.audios.getOrNull(i) ?: return@ferramenta
+            if (a.vinculado) {
+                aplicar(EA.desvincular(projeto, i), audio = i)
+                Toast.makeText(activity, R.string.estudio_audio_desvinculado, Toast.LENGTH_SHORT).show()
+            } else {
+                val novo = EA.vincular(projeto, i)
+                if (novo == null) {
+                    Toast.makeText(activity, R.string.estudio_sem_clipe_para_vincular, Toast.LENGTH_SHORT).show()
+                } else {
+                    aplicar(novo, audio = i)
+                    Toast.makeText(activity, R.string.estudio_audio_vinculado, Toast.LENGTH_SHORT).show()
+                }
+            }
+        } as Button
         ferramenta(R.string.estudio_volume) { i, v -> escolherVolume(i, v) }
+        ferramenta(R.string.estudio_separar_sons) { i, _ -> escolherSeparacaoDeSons(i) }
         botaoJuntarAudio = ferramenta(R.string.estudio_juntar_audio) { i, _ ->
             val novo = EA.juntar(projeto, i)
             if (novo == null) {
@@ -1185,6 +1184,253 @@ class EditorDeVideoDoEstudio(
         }
         aplicar(novo, selecionar = null, audio = novo.audios.lastIndex)
         Toast.makeText(activity, R.string.estudio_audio_separado, Toast.LENGTH_SHORT).show()
+    }
+
+    // ---- separar sons pelo Topview ----
+
+    private val separacao by lazy { SeparacaoDosSonsDoAudioPeloTopview(activity) }
+    private var separando = false
+
+    /** Bloco que já é resultado de uma separação (não oferece "em trilhas" de novo, para não cobrar à toa). */
+    private fun ehResultadoDeSeparacao(a: AudioDoProjetoDeVideo) = a.uri.contains("/midia-do-estudio/topview-")
+
+    /** Escolha da separação (pela ferramenta ou pelo toque longo no bloco). */
+    private fun escolherSeparacaoDeSons(i: Int) {
+        if (separando) {
+            Toast.makeText(activity, R.string.estudio_separacao_em_andamento, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val bloco = projeto.audios.getOrNull(i) ?: return
+        val voz = SeparacaoDosSonsDoAudioPeloTopview.Modo.VOZ
+        val fundo = SeparacaoDosSonsDoAudioPeloTopview.Modo.FUNDO
+        val semMusica = SeparacaoDosSonsDoAudioPeloTopview.Modo.SEM_MUSICA
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_separar_sons))
+        if (!ehResultadoDeSeparacao(bloco)) {
+            modal.opcao(activity.getString(R.string.estudio_separar_em_trilhas)) { separarSons(i, listOf(voz, fundo, semMusica), trilhas = true) }
+        }
+        modal.opcao(activity.getString(R.string.estudio_separar_voz_e_fundo)) { separarSons(i, listOf(voz, fundo)) }
+        modal.opcao(activity.getString(R.string.estudio_separar_so_a_voz)) { separarSons(i, listOf(voz)) }
+        modal.opcao(activity.getString(R.string.estudio_separar_so_o_fundo)) { separarSons(i, listOf(fundo)) }
+        modal.opcao(activity.getString(R.string.estudio_separar_sem_musica)) { separarSons(i, listOf(semMusica)) }
+        modal.botao(activity.getString(R.string.estudio_cancelar))
+        modal.mostrar()
+    }
+
+    /** Janela simples de progresso (texto que muda); o botão cancela o que ainda não cobrou. */
+    private inner class Progresso(aoCancelar: () -> Unit) {
+        private val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_separar_sons))
+        private val texto = modal.mensagem("").apply {
+            setTextColor(Color.parseColor("#F4F7FB"))
+            textSize = 16f
+        }
+
+        init {
+            modal.corpo.addView(
+                android.widget.ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    isIndeterminate = true
+                    indeterminateTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#8AB4F8"))
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) },
+            )
+            modal.botao(activity.getString(R.string.estudio_cancelar)) { aoCancelar() }
+        }
+
+        fun mostrar(t: String) {
+            texto.text = t
+            if (!modal.aberto) modal.mostrar(cancelavel = false)
+        }
+
+        fun fechar() = modal.fechar()
+    }
+
+    private fun separarSons(i: Int, modos: List<SeparacaoDosSonsDoAudioPeloTopview.Modo>, trilhas: Boolean = false) {
+        val bloco = projeto.audios.getOrNull(i) ?: return
+        player?.pause()
+        separando = true
+        var cancelado = false
+        val progresso = Progresso {
+            cancelado = true
+            separando = false
+            separacao.cancelar()
+        }
+        fun falhar(e: Throwable) {
+            principal.post {
+                progresso.fechar()
+                separando = false
+                if (cancelado) return@post
+                android.util.Log.w("EstudioVideo", "separação falhou", e)
+                mostrarAviso(e.message ?: activity.getString(R.string.estudio_separacao_falhou))
+            }
+        }
+        progresso.mostrar(activity.getString(R.string.estudio_separacao_preparando))
+        separacao.recortar(bloco.uri, bloco.inicioMs, bloco.fimMs) { recorte ->
+            if (cancelado) return@recortar
+            val arquivo = recorte.getOrElse {
+                falhar(IllegalStateException(activity.getString(R.string.estudio_separacao_sem_video)))
+                return@recortar
+            }
+            progresso.mostrar(activity.getString(R.string.estudio_separacao_enviando))
+            trabalho.execute {
+                val orcamentos = runCatching {
+                    val chave = separacao.enviar(arquivo)
+                    modos.map { separacao.orcar(chave, it) }
+                }.getOrElse { falhar(it); return@execute }
+                principal.post {
+                    if (cancelado) return@post
+                    progresso.fechar()
+                    confirmarSeparacao(orcamentos) { sim ->
+                        if (!sim) {
+                            separando = false
+                            return@confirmarSeparacao
+                        }
+                        progresso.mostrar(activity.getString(R.string.estudio_separacao_no_topview))
+                        if (trilhas) {
+                            Thread {
+                                val r = runCatching {
+                                    separacao.executarTrilhas(orcamentos, { cancelado }) { texto ->
+                                        principal.post { if (!cancelado) progresso.mostrar(texto) }
+                                    }
+                                }.getOrElse { e ->
+                                    falhar(
+                                        if (e is SeparacaoDosSonsDoAudioPeloTopview.PrecoMudou) {
+                                            IllegalStateException(activity.getString(R.string.estudio_trilhas_preco_mudou, formatarCreditos(e.creditos)))
+                                        } else {
+                                            e
+                                        },
+                                    )
+                                    return@Thread
+                                }
+                                principal.post {
+                                    progresso.fechar()
+                                    separando = false
+                                    if (cancelado) return@post
+                                    aplicarTrilhas(bloco, r)
+                                }
+                            }.start()
+                            return@confirmarSeparacao
+                        }
+                        Thread {
+                            val arquivos = runCatching {
+                                orcamentos.map { o ->
+                                    o.modo to separacao.executar(o) { estado ->
+                                        principal.post {
+                                            if (!cancelado) progresso.mostrar(activity.getString(R.string.estudio_separacao_no_topview_estado, estado))
+                                        }
+                                    }
+                                }
+                            }.getOrElse { falhar(it); return@Thread }
+                            principal.post {
+                                progresso.fechar()
+                                separando = false
+                                if (cancelado) return@post
+                                aplicarSeparacao(bloco, arquivos)
+                            }
+                        }.start()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun confirmarSeparacao(orcamentos: List<SeparacaoDosSonsDoAudioPeloTopview.Orcamento>, aoResponder: (Boolean) -> Unit) {
+        val conhecidos = orcamentos.mapNotNull { it.creditos }
+        fun formatar(v: Double) = formatarCreditos(v)
+        val preco = if (conhecidos.size == orcamentos.size) {
+            val total = conhecidos.sum()
+            val saldo = com.chromebrothers.navegador.regras.LeituraDaCriacaoDoTopview.creditosDisponiveis(orcamentos.first().texto)
+            if (saldo != null) {
+                activity.getString(R.string.estudio_separacao_custa_com_saldo, formatar(total), formatar(saldo))
+            } else {
+                activity.getString(R.string.estudio_separacao_custa, formatar(total))
+            }
+        } else {
+            activity.getString(R.string.estudio_separacao_custa_desconhecido, orcamentos.first().texto.take(300))
+        }
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_separar_sons))
+        modal.mensagem(preco)
+        var respondeu = false
+        modal.aoFechar { if (!respondeu) aoResponder(false) }
+        modal.botao(activity.getString(R.string.estudio_cancelar))
+        modal.botao(activity.getString(R.string.estudio_separacao_confirmar), ModalEscuroDoNavegador.Botao.PRINCIPAL) {
+            respondeu = true
+            aoResponder(true)
+        }
+        modal.mostrar()
+    }
+
+    private fun formatarCreditos(v: Double) = if (v == v.toLong().toDouble()) v.toLong().toString() else "%.2f".format(v).trimEnd('0').trimEnd(',', '.')
+
+    /** Bloco novo com o som de [arquivo], no lugar de [bloco] (mesma posição, velocidade e volume). */
+    private fun blocoSeparado(bloco: AudioDoProjetoDeVideo, arquivo: File, rotulo: String): AudioDoProjetoDeVideo? {
+        val duracao = runCatching {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(arquivo.absolutePath)
+                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            } finally {
+                runCatching { r.release() }
+            }
+        }.getOrNull() ?: return null
+        return AudioDoProjetoDeVideo(
+            id = novoIdDeClipe(),
+            uri = Uri.fromFile(arquivo).toString(),
+            titulo = "$rotulo · ${bloco.titulo}",
+            duracaoDaFonteMs = duracao,
+            inicioMs = 0,
+            fimMs = minOf(duracao, bloco.duracaoDoTrechoMs).coerceAtLeast(E.DURACAO_MINIMA_MS.coerceAtMost(duracao)),
+            posicaoMs = bloco.posicaoMs,
+            velocidade = bloco.velocidade,
+            volume = bloco.volume,
+            clipeVinculado = bloco.clipeVinculado,
+        )
+    }
+
+    /**
+     * Quatro trilhas empilhadas no lugar do bloco: o original mudo (voz + efeitos + música já somam ele;
+     * tocar os quatro dobraria o som), a voz, os efeitos e a música.
+     */
+    private fun aplicarTrilhas(bloco: AudioDoProjetoDeVideo, t: SeparacaoDosSonsDoAudioPeloTopview.Trilhas) {
+        trabalho.execute {
+            val separados = listOf(t.voz to "Voz", t.efeitos to "Efeitos", t.musica to "Música")
+                .map { (arquivo, rotulo) -> blocoSeparado(bloco, arquivo, rotulo) }
+            principal.post {
+                if (!estaAberto()) return@post
+                val i = projeto.audios.indexOfFirst { it.id == bloco.id }
+                if (separados.any { it == null } || i < 0) {
+                    mostrarAviso(activity.getString(R.string.estudio_separacao_falhou))
+                    return@post
+                }
+                val original = projeto.audios[i].let {
+                    it.copy(volume = 0f, titulo = if (it.titulo.startsWith("Original · ")) it.titulo else "Original · ${it.titulo}")
+                }
+                aplicar(EA.trocarPor(projeto, i, listOf(original) + separados.filterNotNull()), selecionar = null, audio = i)
+                Toast.makeText(activity, R.string.estudio_trilhas_prontas, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** Troca o bloco pelos sons separados, no mesmo lugar e com o mesmo volume e velocidade. */
+    private fun aplicarSeparacao(bloco: AudioDoProjetoDeVideo, arquivos: List<Pair<SeparacaoDosSonsDoAudioPeloTopview.Modo, File>>) {
+        trabalho.execute {
+            val novos = arquivos.mapNotNull { (modo, arquivo) -> blocoSeparado(bloco, arquivo, modo.rotulo) }
+            principal.post {
+                if (!estaAberto()) return@post
+                val i = projeto.audios.indexOfFirst { it.id == bloco.id }
+                if (novos.isEmpty() || i < 0) {
+                    mostrarAviso(activity.getString(R.string.estudio_separacao_falhou))
+                    return@post
+                }
+                aplicar(EA.trocarPor(projeto, i, novos), selecionar = null, audio = i)
+                Toast.makeText(activity, R.string.estudio_separacao_pronta, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun mostrarAviso(mensagem: String) {
+        ModalEscuroDoNavegador(activity, null).apply {
+            mensagem(mensagem)
+            botao(activity.getString(android.R.string.ok), ModalEscuroDoNavegador.Botao.PRINCIPAL)
+        }.mostrar()
     }
 
     private fun escolherVolume(i: Int, ancora: View) {

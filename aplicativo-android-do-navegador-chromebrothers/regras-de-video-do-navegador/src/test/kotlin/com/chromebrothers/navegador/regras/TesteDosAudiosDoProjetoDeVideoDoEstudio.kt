@@ -69,6 +69,22 @@ class TesteDosAudiosDoProjetoDeVideoDoEstudio {
     }
 
     @Test
+    fun arrastarUmDosEmpilhadosNaoTrocaAsFaixas() {
+        // Separação em trilhas: quatro blocos começando juntos, um por faixa, na ordem da lista.
+        val p = projeto.copy(audios = listOf(audio("o", 0), audio("v", 0), audio("e", 0), audio("m", 0)))
+        assertEquals(listOf(0, 1, 2, 3), A.faixas(p))
+        // Empurrar a voz para a direita: ela continua na faixa 1, a música na 3.
+        val movido = A.mover(p, 1, 300)
+        assertEquals(listOf(0, 1, 2, 3), A.faixas(movido))
+        assertEquals(listOf(0, 1, 2, 3), A.faixas(A.mover(movido, 1, 5_000)))
+        assertEquals(listOf(0, 1, 2, 3), A.faixas(A.aparar(p, 2, inicioMs = 500)))
+        // Tirar o de cima: os outros sobem, sem faixa vazia.
+        assertEquals(listOf(0, 1, 2), A.faixas(A.remover(movido, 0)))
+        // A faixa fica gravada no projeto.
+        assertEquals(movido, EdicaoDoProjetoDeVideoDoEstudio.desserializar(EdicaoDoProjetoDeVideoDoEstudio.serializar(movido)))
+    }
+
+    @Test
     fun sobrepostosVaoParaFaixasDiferentes() {
         val p = projeto.copy(audios = listOf(audio("x", 0), audio("y", 1_000), audio("z", 2_000)))
         assertEquals(listOf(0, 1, 0), A.faixas(p))

@@ -53,6 +53,6 @@ object CaixaDeEscolhaDoNavegador {
         dialogo.setContentView(raiz)
         dialogo.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dialogo.show()
-        dialogo.window?.setLayout((420 * densidade).toInt(), WindowManager.LayoutParams.WRAP_CONTENT)
+        dialogo.window?.setLayout(ModalEscuroDoNavegador.largura(activity, 520), WindowManager.LayoutParams.WRAP_CONTENT)
     }
 }
