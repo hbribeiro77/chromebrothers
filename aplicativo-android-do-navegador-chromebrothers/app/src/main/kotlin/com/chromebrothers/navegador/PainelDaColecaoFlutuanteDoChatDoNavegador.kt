@@ -242,6 +242,12 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
     }
 
     private inner class PonteJavascriptDaPaginaDaColecao {
+        /** `{ok, ids}`: últimos modelos usados neste gerador com os MCPs marcados (topo da lista). */
+        @JavascriptInterface
+        fun modelosRecentesGeracao(tipo: String?, mcps: String?): String =
+            servicoDeGeracaoDeImagemViaMcp?.modelosRecentesJson(if (tipo == "video") "video" else "imagem", mcps.orEmpty())
+                ?: com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+
         // ---------- Elementos de geração (@nome) ----------
 
         /** `{ok, itens, tipos}`; [comMiniaturas] "1" traz a 1ª imagem de cada um (tela de elementos). */

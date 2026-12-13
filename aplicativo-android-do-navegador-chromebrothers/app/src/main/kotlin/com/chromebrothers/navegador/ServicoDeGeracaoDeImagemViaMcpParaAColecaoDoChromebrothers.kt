@@ -93,6 +93,29 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     /** Personagens/cenários citados por `@nome` nos prompts (definido pela Activity). */
     @Volatile var elementos: ElementosDeGeracaoGuardadosNoAparelho? = null
 
+    /** Últimos modelos usados (topo da lista de modelos dos geradores). Definido pela Activity. */
+    @Volatile var modelosRecentes: ModelosUsadosRecentementeGuardadosNoAparelho? = null
+
+    /** `{ok, ids}`: últimos modelos usados no gerador [tipo] com estes MCPs. */
+    fun modelosRecentesJson(tipo: String, mcpsCsv: String): String {
+        val mcps = mcpsCsv.split(',', ' ').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val ids = org.json.JSONArray()
+        modelosRecentes?.listar(tipo, mcps)?.forEach { ids.put(it) }
+        return org.json.JSONObject().put("ok", true).put("ids", ids).toString()
+    }
+
+    /** Pedido aceito: o modelo dele vai para o topo dos recentes. */
+    private fun lembrarModeloUsado(tipo: String, pedidoJson: String, resposta: String) {
+        val repo = modelosRecentes ?: return
+        runCatching {
+            if (!org.json.JSONObject(resposta).optBoolean("ok")) return
+            val o = org.json.JSONObject(pedidoJson)
+            val a = o.optJSONArray("mcps")
+            val mcps = if (a != null) (0 until a.length()).map { a.optString(it) } else listOf(o.optString("mcp"))
+            repo.registrar(tipo, mcps, o.optString("modelo"))
+        }
+    }
+
     /** Elemento aberto na tela de edição (null = novo). */
     @Volatile private var idDoElementoEmEdicao: String? = null
 
@@ -351,6 +374,10 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             if (!sessaoMagnific.temSessao()) return RespostaJsonDaPonteDeGeracaoMcp.erro(SessaoDaContaMagnificNoAparelho.SEM_SESSAO)
             return catalogoDeImagemDoMagnific.obter()
         }
+        if (id == PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_TOPVIEW) {
+            if (!sessaoTopview.temSessao()) return RespostaJsonDaPonteDeGeracaoMcp.erro(GeracaoDeVideoPeloTopviewNoChat.SEM_SESSAO)
+            return catalogoDeImagemDoTopview.obter()
+        }
         if (!sessao.temSessao()) {
             return RespostaJsonDaPonteDeGeracaoMcp.erro(GeracaoDeImagemEVideoPeloHiggsfieldNoChat.SEM_SESSAO)
         }
@@ -383,9 +410,24 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     /** Topview: lista vinda do próprio serviço; reserva = última lista boa guardada. */
     private val catalogoDeVideoDoTopview = catalogos.registrar(CATALOGO_TOPVIEW_VIDEO) {
         try {
-            LeituraDosModelosDaConfiguracaoDoTopview.jsonParaPonte(clienteTopview.buscarConfiguracaoDeVideoBruta())
+            LeituraDosModelosDaConfiguracaoDoTopview.jsonParaPonte(
+                clienteTopview.buscarConfiguracoesDeVideoBrutas { LeituraDosModelosDaConfiguracaoDoTopview.modelos(it).isNotEmpty() },
+            )
         } catch (e: Exception) {
             RespostaJsonDaPonteDeGeracaoMcp.erro(e.message ?: "Falha ao listar modelos do Topview.")
+        }
+    }
+
+    /** Topview imagem: uma busca por tarefa (texto→imagem e editar), com as opções de cada modelo. */
+    private val catalogoDeImagemDoTopview = catalogos.registrar(CATALOGO_TOPVIEW_IMAGEM) {
+        try {
+            LeituraDosModelosDeImagemDaConfiguracaoDoTopview.jsonParaPonte(
+                clienteTopview.buscarConfiguracoesDeImagemBrutas { bruto ->
+                    runCatching { LeituraDosModelosDeImagemDaConfiguracaoDoTopview.jsonParaPonte(listOf(bruto)) }.isSuccess
+                },
+            )
+        } catch (e: Exception) {
+            RespostaJsonDaPonteDeGeracaoMcp.erro(e.message ?: "Falha ao listar modelos de imagem do Topview.")
         }
     }
 
@@ -472,7 +514,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     fun buscarCatalogosAgora(tipo: String, mcps: String): String {
         val marcados = mcps.split(',', ' ').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
         val ids = listOf(
-            CATALOGO_HIGGSFIELD_IMAGEM, CATALOGO_HIGGSFIELD_VIDEO, CATALOGO_TOPVIEW_VIDEO,
+            CATALOGO_HIGGSFIELD_IMAGEM, CATALOGO_HIGGSFIELD_VIDEO, CATALOGO_TOPVIEW_VIDEO, CATALOGO_TOPVIEW_IMAGEM,
             CATALOGO_MAGNIFIC_IMAGEM, CATALOGO_MAGNIFIC_VIDEO, CATALOGO_SJINN_IMAGEM, CATALOGO_SJINN_VIDEO,
         ).filter { it.endsWith("-$tipo") && it.substringBefore('-') in marcados }
         val semLogin = ids.filterNot(::podeBuscarCatalogo)
@@ -483,7 +525,13 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             total == 0 -> "Sem login em ${nomes(semLogin)}; não deu para buscar a lista."
             ok == total && semLogin.isEmpty() -> "Lista de modelos atualizada."
             ok == total -> "Lista atualizada; sem login em ${nomes(semLogin)}."
-            else -> "Não consegui buscar ${total - ok} de $total listas; ficou a anterior."
+            else -> {
+                val motivos = (ids - semLogin.toSet()).mapNotNull { id ->
+                    catalogos.erroDe(id)?.let { "${nomes(listOf(id))}: $it" }
+                }
+                "Não consegui buscar ${total - ok} de $total listas; ficou a anterior." +
+                    if (motivos.isEmpty()) "" else " " + motivos.joinToString(" ")
+            }
         }
         val falhou = total == 0 && ids.isNotEmpty() || ok < total
         return org.json.JSONObject().put("ok", true).put("mensagem", mensagem).put("falhou", falhou).toString()
@@ -634,7 +682,11 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
      * Cada card evolui em thread própria; [aoCard] recebe `{ok, card}` a cada mudança (em qualquer thread).
      * Mesmo fluxo do vídeo: enviando → gerando → pronto / demorou / falhou.
      */
-    fun iniciarImagensPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
+    fun iniciarImagensPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String =
+        iniciarImagensComElementos(pedidoJson, aoCard, aoTerminarCard)
+            .also { lembrarModeloUsado(ReceitaDeGeracaoMcp.TIPO_IMAGEM, pedidoJson, it) }
+
+    private fun iniciarImagensComElementos(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
         val comElementos = aplicarElementos(ReceitaDeGeracaoMcp.TIPO_IMAGEM, pedidoJson)
             ?: return iniciarImagens(pedidoJson, aoCard, aoTerminarCard, refsFixas = null, receitaExistente = null)
         return iniciarImagens(comElementos.first, aoCard, aoTerminarCard, refsFixas = comElementos.second, receitaExistente = null)
@@ -873,6 +925,40 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             }
             return
         }
+        if (mcp == PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_TOPVIEW) {
+            // Uma chamada por card; a tarefa (taskId + taskType) fica no card para o Verificar.
+            val tarefas = LeituraDosModelosDeImagemDaConfiguracaoDoTopview.tarefasDe(catalogoDeImagemDoTopview.obter(), modelo)
+            val escolha = when (
+                val r = com.chromebrothers.navegador.regras.EscolhaDoPedidoDeImagemDoTopview.escolher(
+                    tarefas, listaRefs.isNotEmpty(), pedido.proporcao, pedido.resolucao,
+                )
+            ) {
+                is com.chromebrothers.navegador.regras.EscolhaDoPedidoDeImagemDoTopview.Resultado.Ok -> r.escolha
+                is com.chromebrothers.navegador.regras.EscolhaDoPedidoDeImagemDoTopview.Resultado.Recusado -> return falharTodos(r.mensagem)
+            }
+            cards.forEach { card ->
+                Thread {
+                    var atual = card
+                    var inicio = System.currentTimeMillis()
+                    val resultado = clienteTopview.gerarImagem(
+                        prompt = pedido.prompt,
+                        modelo = modelo,
+                        escolha = escolha,
+                        referenciasLocais = listaRefs,
+                        aoCriarTarefa = { taskId, taskType ->
+                            atual = cardsDeImagem.atualizar(
+                                card.copy(status = Fila.STATUS_GERANDO, idDaTarefa = taskId, detalheDaTarefa = taskType),
+                            )
+                            emitir(atual, null)
+                            inicio = System.currentTimeMillis()
+                        },
+                    )
+                    if (atual === card) atual = marcarImagemGerando(card, "", emitir)
+                    concluirCardDeImagem(atual, resultado, inicio, ClienteMcpDoTopviewParaGeracaoNoChromebrothers.TIMEOUT_MS, listaRefs, emitir)
+                }.start()
+            }
+            return
+        }
         // Higgsfield e Sjinn: uma chamada por imagem, sem identificador para consultar depois.
         val ehSjinn = mcp == PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_SJINN
         cards.forEach { card ->
@@ -995,6 +1081,8 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             val card = comTarefaRecuperada(original, TIPO_IMAGEM_NO_HIGGSFIELD, cardsDeImagem) { emitir(it, null) } ?: return
             val consulta = when (card.mcp) {
                 PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_MAGNIFIC -> clienteMagnific.consultarCriacaoUmaVez(card.idDaTarefa)
+                PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_TOPVIEW ->
+                    clienteTopview.consultarImagemDaTarefaUmaVez(card.idDaTarefa, card.detalheDaTarefa)
                 // job_status serve para imagem e vídeo (a URL do resultado aceita os dois).
                 PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_HIGGSFIELD -> cliente.consultarVideoDoJobUmaVez(card.idDaTarefa)
                 else -> ResultadoDaConsultaUnicaDoVideoGeradoViaMcpPeloIdDaTarefa.Falhou("Este serviço não permite consultar a imagem depois.")
@@ -1035,6 +1123,8 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             if (sessaoSjinn.temSessao()) null else SessaoDaContaSjinnNoAparelho.SEM_SESSAO
         mcp == PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_MAGNIFIC ->
             if (sessaoMagnific.temSessao()) null else SessaoDaContaMagnificNoAparelho.SEM_SESSAO
+        mcp == PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_TOPVIEW ->
+            if (sessaoTopview.temSessao()) null else GeracaoDeVideoPeloTopviewNoChat.SEM_SESSAO
         sessao.temSessao() -> null
         else -> GeracaoDeImagemEVideoPeloHiggsfieldNoChat.SEM_SESSAO
     }
@@ -1042,6 +1132,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     private fun nomeDoMcp(mcp: String): String = when (mcp) {
         PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_SJINN -> "Sjinn"
         PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_MAGNIFIC -> "Magnific"
+        PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_TOPVIEW -> "Topview"
         else -> "Higgsfield"
     }
 
@@ -1056,7 +1147,11 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
      * Cria um card por vídeo esperado e devolve na hora `{ok, cards:[...]}`.
      * Cada card evolui em thread própria; [aoCard] recebe `{ok, card}` a cada mudança (em qualquer thread).
      */
-    fun iniciarVideosPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
+    fun iniciarVideosPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String =
+        iniciarVideosComElementos(pedidoJson, aoCard, aoTerminarCard)
+            .also { lembrarModeloUsado(ReceitaDeGeracaoMcp.TIPO_VIDEO, pedidoJson, it) }
+
+    private fun iniciarVideosComElementos(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
         val comElementos = aplicarElementos(ReceitaDeGeracaoMcp.TIPO_VIDEO, pedidoJson)
             ?: return iniciarVideos(pedidoJson, aoCard, aoTerminarCard, refsFixas = null, receitaExistente = null)
         return iniciarVideos(comElementos.first, aoCard, aoTerminarCard, refsFixas = comElementos.second, receitaExistente = null)
@@ -1725,6 +1820,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         const val CATALOGO_HIGGSFIELD_IMAGEM = "higgsfield-imagem"
         const val CATALOGO_HIGGSFIELD_VIDEO = "higgsfield-video"
         const val CATALOGO_TOPVIEW_VIDEO = "topview-video"
+        const val CATALOGO_TOPVIEW_IMAGEM = "topview-imagem"
         const val CATALOGO_MAGNIFIC_IMAGEM = "magnific-imagem"
         const val CATALOGO_MAGNIFIC_VIDEO = "magnific-video"
         const val CATALOGO_SJINN_IMAGEM = "sjinn-imagem"

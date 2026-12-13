@@ -471,8 +471,9 @@ function carregarModelos() {
     mostrar("Nenhum modelo comum aos MCPs marcados.", true);
     return;
   }
-  preencher(selModelo, r.itens);
-  selecionarModeloPadrao();
+  // Com recentes, começa no último usado com estes MCPs; sem, no padrão.
+  if (preencherComRecentes(selModelo, r.itens, "video", mcps) > 0) selModelo.selectedIndex = 0;
+  else selecionarModeloPadrao();
   mostrar("");
   informarModelo();
 }
@@ -932,6 +933,7 @@ function gerar() {
   mostrar(novos.length === 1 ? "1 vídeo pedido." : (novos.length + " vídeos pedidos."));
 }
 ${TrechoDosElementosNosGeradores.JS}
+${TrechoDosModelosRecentesNosGeradores.JS}
 pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });

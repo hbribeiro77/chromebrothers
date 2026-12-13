@@ -19,6 +19,10 @@ class CatalogosDeModelosDosMcpsGuardadosNoAparelho(context: Context) {
     inner class Catalogo(val id: String, private val buscar: () -> String) {
         private val travaDaBusca = Any()
 
+        /** Motivo da última busca que falhou (ex.: login vencido); null depois de uma busca boa. */
+        @Volatile var ultimoErro: String? = null
+            private set
+
         private fun guardado(): String? = prefs.getString("json:$id", null)
         private fun guardadoEmMs(): Long = prefs.getLong("em:$id", 0L)
         private fun reserva(): String? = prefsAntigas.getString("json:$id", null)
@@ -36,12 +40,15 @@ class CatalogosDeModelosDosMcpsGuardadosNoAparelho(context: Context) {
                 if (!forcar) guardado()?.let { return it }
                 val novo = buscar()
                 if (ValidadeDosCatalogosDeModelosDosMcps.valeGuardar(novo)) {
+                    ultimoErro = null
                     prefs.edit()
                         .putString("json:$id", novo)
                         .putLong("em:$id", System.currentTimeMillis())
                         .apply()
                     return novo
                 }
+                ultimoErro = runCatching { org.json.JSONObject(novo).optString("erro") }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: "resposta sem modelos"
                 return guardado() ?: reserva() ?: novo
             }
         }
@@ -57,6 +64,9 @@ class CatalogosDeModelosDosMcpsGuardadosNoAparelho(context: Context) {
 
     fun registrar(id: String, buscar: () -> String): Catalogo =
         Catalogo(id, buscar).also { synchronized(catalogos) { catalogos[id] = it } }
+
+    /** Motivo da última falha do catálogo [id], se a última busca falhou. */
+    fun erroDe(id: String): String? = synchronized(catalogos) { catalogos[id] }?.ultimoErro
 
     private fun todos(): List<Catalogo> = synchronized(catalogos) { catalogos.values.toList() }
 

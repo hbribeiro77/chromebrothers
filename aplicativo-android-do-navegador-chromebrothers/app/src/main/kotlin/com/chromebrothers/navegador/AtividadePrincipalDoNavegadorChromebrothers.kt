@@ -614,7 +614,10 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     contentResolver.openFileDescriptor(Uri.parse(uriTexto), "r")?.use { true } ?: false
                 }.getOrDefault(false)
             },
-        ).also { it.elementos = ElementosDeGeracaoGuardadosNoAparelho(filesDir) }
+        ).also {
+            it.elementos = ElementosDeGeracaoGuardadosNoAparelho(filesDir)
+            it.modelosRecentes = ModelosUsadosRecentementeGuardadosNoAparelho(this)
+        }
     }
     private var painelPedindoImagemDeReferenciaDaGeracao: PainelDaColecaoFlutuanteDoChatDoNavegador? = null
     private val seletorDeImagensDeReferenciaDaGeracaoDaColecao = registerForActivityResult(

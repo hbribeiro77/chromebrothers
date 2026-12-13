@@ -20,6 +20,8 @@ object ExtracaoDaUrlDoResultadoDaTarefaTopview {
         Regex(""""errorMsg"\s*:\s*"(.*?)"""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val regexUrlVideo =
         Regex("""(https?://[^\s"']+\.mp4[^\s"']*)""", RegexOption.IGNORE_CASE)
+    private val regexUrlImagem =
+        Regex("""(https?://[^\s"']+\.(?:png|jpe?g|webp)[^\s"']*)""", RegexOption.IGNORE_CASE)
 
     fun taskId(bruto: String): String? =
         regexTaskId.find(bruto)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
@@ -46,6 +48,17 @@ object ExtracaoDaUrlDoResultadoDaTarefaTopview {
         if (st in STATUS_OK) return true
         // Sem status explícito, mas já veio filePath/mp4 (resposta sync com waitForCompletion).
         return st.isEmpty() && extrairUrlBruta(bruto) != null
+    }
+
+    /** Igual a [urlDoVideo], para tarefas de imagem (`filePath` ou link .png/.jpg/.webp). */
+    fun urlDaImagem(bruto: String): String? {
+        if (bruto.isBlank() || tarefaFalhou(bruto)) return null
+        val texto = bruto.replace("\\/", "/")
+        val url = regexFilePath.find(texto)?.groupValues?.getOrNull(1)?.let { limpar(it) }
+            ?: regexUrlImagem.find(texto)?.groupValues?.getOrNull(1)?.let { limpar(it) }
+            ?: return null
+        val st = status(bruto)
+        return url.takeIf { st.isEmpty() || st in STATUS_OK }
     }
 
     fun urlDoVideo(bruto: String): String? {

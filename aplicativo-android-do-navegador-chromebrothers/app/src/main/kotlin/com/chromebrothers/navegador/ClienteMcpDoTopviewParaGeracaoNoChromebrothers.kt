@@ -207,6 +207,51 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
      * Configuração de geração de vídeo (lista de modelos com `submitModel`/`displayName`).
      * Só leitura, não gasta crédito. Devolve o texto útil do tools/call; lança em erro.
      */
+    /**
+     * Configurações de vídeo que trouxeram modelos ([temModelos]). O pedido geral (`type=video`) às vezes
+     * volta "Internal server error" (código 5000): aí tenta sem o cache do Topview e, por fim, um pedido
+     * por tipo de tarefa, juntando o que vier. Lista vazia = nenhum deu certo (erro com o motivo).
+     */
+    fun buscarConfiguracoesDeVideoBrutas(temModelos: (String) -> Boolean): List<String> {
+        check(sessao.temSessao()) { GeracaoDeVideoPeloTopviewNoChat.SEM_SESSAO }
+        return synchronized(travaMcp) {
+            garantirSessaoMcp()
+            var ultimoMotivo = ""
+            fun pedir(req: JSONObject, rotulo: String): String? {
+                val bruto = runCatching { toolsCall(TOOL_GET_GENERATION_CONFIG, JSONObject().put("req", req)) }
+                    .getOrElse { ultimoMotivo = it.message.orEmpty(); return null }
+                registrarDiag("generation_config($rotulo)=${bruto.take(400000)}")
+                if (!ehErroDeFerramenta(bruto) && temModelos(bruto)) return bruto
+                ultimoMotivo = motivoDaConfiguracao(bruto)
+                return null
+            }
+            pedir(JSONObject().put("type", "video"), "video")?.let { return@synchronized listOf(it) }
+            pedir(JSONObject().put("type", "video").put("refresh", true), "video,refresh")?.let { return@synchronized listOf(it) }
+            val porTarefa = TAREFAS_DE_VIDEO.mapNotNull { tarefa ->
+                pedir(JSONObject().put("type", "video").put("taskType", tarefa), "video,$tarefa")
+            }
+            if (porTarefa.isEmpty()) {
+                error("O Topview não devolveu a lista de modelos" + if (ultimoMotivo.isBlank()) "." else ": $ultimoMotivo")
+            }
+            porTarefa
+        }
+    }
+
+    /** "Internal server error! (código 5000)" a partir de `{code, message}` da resposta. */
+    private fun motivoDaConfiguracao(bruto: String): String {
+        val json = runCatching { JSONObject(bruto.trim()) }.getOrNull() ?: return bruto.take(200)
+        val sc = json.optJSONObject("structuredContent")
+            ?: runCatching { JSONObject(textoUtilDoToolsCall(bruto)) }.getOrNull()
+            ?: return textoUtilDoToolsCall(bruto).take(200)
+        val mensagem = sc.optString("message").ifBlank { sc.optString("msg") }
+        val codigo = sc.optString("code")
+        return when {
+            mensagem.isNotBlank() && codigo.isNotBlank() -> "$mensagem (código $codigo)"
+            mensagem.isNotBlank() -> mensagem
+            else -> "resposta sem modelos"
+        }
+    }
+
     fun buscarConfiguracaoDeVideoBruta(): String {
         check(sessao.temSessao()) { GeracaoDeVideoPeloTopviewNoChat.SEM_SESSAO }
         return synchronized(travaMcp) {
@@ -284,6 +329,120 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
         return fileId
     }
 
+    /**
+     * Configurações de imagem, uma por tarefa (texto→imagem e editar): cada modelo vem marcado com a tarefa,
+     * e o envio precisa saber quais ele aceita. Lança se nenhuma trouxe modelos.
+     */
+    fun buscarConfiguracoesDeImagemBrutas(temModelos: (String) -> Boolean): List<String> {
+        check(sessao.temSessao()) { GeracaoDeVideoPeloTopviewNoChat.SEM_SESSAO }
+        return synchronized(travaMcp) {
+            garantirSessaoMcp()
+            var ultimoMotivo = ""
+            val brutos = com.chromebrothers.navegador.regras.EscolhaDoPedidoDeImagemDoTopview.TAREFAS.mapNotNull { tarefa ->
+                val bruto = runCatching {
+                    toolsCall(
+                        TOOL_GET_GENERATION_CONFIG,
+                        JSONObject().put("req", JSONObject().put("type", "image").put("taskType", tarefa)),
+                    )
+                }.getOrElse { ultimoMotivo = it.message.orEmpty(); return@mapNotNull null }
+                registrarDiag("generation_config(image,$tarefa)=${bruto.take(400000)}")
+                if (!ehErroDeFerramenta(bruto) && temModelos(bruto)) bruto else {
+                    ultimoMotivo = motivoDaConfiguracao(bruto)
+                    null
+                }
+            }
+            if (brutos.isEmpty()) {
+                error("O Topview não devolveu a lista de modelos de imagem" + if (ultimoMotivo.isBlank()) "." else ": $ultimoMotivo")
+            }
+            brutos
+        }
+    }
+
+    /**
+     * Uma imagem por chamada (`generateCount=1`): envia as referências, submete e espera a tarefa.
+     * [aoCriarTarefa] recebe (taskId, taskType) para o card poder ser verificado depois.
+     */
+    fun gerarImagem(
+        prompt: String,
+        modelo: String,
+        escolha: com.chromebrothers.navegador.regras.EscolhaDoPedidoDeImagemDoTopview.Escolha,
+        referenciasLocais: List<Pair<ByteArray, String>>,
+        aoCriarTarefa: (taskId: String, taskType: String) -> Unit = { _, _ -> },
+    ): ResultadoDaGeracaoMcpHiggsfield {
+        if (!sessao.temSessao()) return ResultadoDaGeracaoMcpHiggsfield.Erro(GeracaoDeVideoPeloTopviewNoChat.SEM_SESSAO)
+        return try {
+            val taskId = synchronized(travaMcp) {
+                garantirSessaoMcp()
+                val fileIds = referenciasLocais.filter { it.first.isNotEmpty() }.map { (bytes, nome) -> enviarArquivoLocal(bytes, nome) to nome }
+                val req = JSONObject()
+                    .put("taskType", escolha.taskType)
+                    .put("model", modelo)
+                    .put("prompt", prompt)
+                    .put("generateCount", 1)
+                escolha.aspectRatio?.let { req.put("aspectRatio", it) }
+                escolha.resolution?.let { req.put("resolution", it) }
+                if (fileIds.isNotEmpty()) {
+                    if (escolha.referenciasComoEntrada) {
+                        val imagens = JSONArray()
+                        fileIds.forEach { (id, nome) -> imagens.put(JSONObject().put("fileId", id).put("name", nome.ifBlank { "referencia.jpg" })) }
+                        req.put("inputImages", imagens)
+                    } else {
+                        req.put("referenceFileIds", JSONArray(fileIds.map { it.first }))
+                    }
+                }
+                val args = JSONObject().put("req", req)
+                registrarDiag("tools/call $TOOL_GENERATE_IMAGE args=$args")
+                val submitBruto = toolsCall(TOOL_GENERATE_IMAGE, args)
+                registrarDiag("submit imagem=$submitBruto")
+                val util = textoUtilDoToolsCall(submitBruto)
+                if (ehErroDeFerramenta(submitBruto)) return ResultadoDaGeracaoMcpHiggsfield.Erro(util.ifBlank { submitBruto }.take(600))
+                ExtracaoDaUrlDoResultadoDaTarefaTopview.urlDaImagem(util)?.let { url ->
+                    val bytes = baixarBytes(url) ?: return ResultadoDaGeracaoMcpHiggsfield.Erro("Não baixei a imagem gerada.")
+                    return ResultadoDaGeracaoMcpHiggsfield.Pronto(bytes, url, ExtracaoDaUrlDoResultadoDaTarefaTopview.taskId(util).orEmpty(), imagem = true)
+                }
+                ExtracaoDaUrlDoResultadoDaTarefaTopview.taskId(util)
+                    ?: ExtracaoDaUrlDoResultadoDaTarefaTopview.taskId(submitBruto)
+                    ?: return ResultadoDaGeracaoMcpHiggsfield.Erro("O Topview não devolveu taskId.\n${util.take(800)}")
+            }
+            aoCriarTarefa(taskId, escolha.taskType)
+            val url = when (val espera = esperarUrlDaTarefa(escolha.taskType, taskId, imagem = true)) {
+                is EsperaDaTarefaTopview.Url -> espera.url
+                is EsperaDaTarefaTopview.Falha -> return ResultadoDaGeracaoMcpHiggsfield.Erro(espera.mensagem ?: "A geração falhou (task $taskId).")
+                EsperaDaTarefaTopview.Timeout -> return ResultadoDaGeracaoMcpHiggsfield.Erro(
+                    "A geração demorou demais (task $taskId). A imagem pode terminar depois: toque em Verificar.",
+                )
+            }
+            val bytes = baixarBytes(url) ?: return ResultadoDaGeracaoMcpHiggsfield.Erro("Não baixei a imagem gerada.")
+            ResultadoDaGeracaoMcpHiggsfield.Pronto(bytes = bytes, enderecoRemoto = url, jobId = taskId, imagem = true)
+        } catch (e: Exception) {
+            registrarDiag("gerarImagem falhou: ${e.message}")
+            ResultadoDaGeracaoMcpHiggsfield.Erro(e.message ?: "Falha na geração Topview.")
+        }
+    }
+
+    /** Uma consulta da tarefa de imagem (botão Verificar do card). */
+    fun consultarImagemDaTarefaUmaVez(taskId: String, taskType: String): ResultadoDaConsultaUnicaDoVideoGeradoViaMcpPeloIdDaTarefa {
+        if (!sessao.temSessao()) {
+            return ResultadoDaConsultaUnicaDoVideoGeradoViaMcpPeloIdDaTarefa.Falhou(GeracaoDeVideoPeloTopviewNoChat.SEM_SESSAO)
+        }
+        return try {
+            val tipo = taskType.ifBlank { com.chromebrothers.navegador.regras.EscolhaDoPedidoDeImagemDoTopview.TEXTO_PARA_IMAGEM }
+            when (val estado = consultarEstadoDaTarefa(tipo, taskId, imagem = true)) {
+                is EsperaDaTarefaTopview.Url -> {
+                    val bytes = baixarBytes(estado.url)
+                        ?: return ResultadoDaConsultaUnicaDoVideoGeradoViaMcpPeloIdDaTarefa.Falhou("Tarefa $taskId pronta, mas não baixei a imagem.")
+                    ResultadoDaConsultaUnicaDoVideoGeradoViaMcpPeloIdDaTarefa.Pronto(bytes, estado.url)
+                }
+                is EsperaDaTarefaTopview.Falha -> ResultadoDaConsultaUnicaDoVideoGeradoViaMcpPeloIdDaTarefa.Falhou(
+                    estado.mensagem ?: "Tarefa $taskId falhou no Topview.",
+                )
+                EsperaDaTarefaTopview.Timeout -> ResultadoDaConsultaUnicaDoVideoGeradoViaMcpPeloIdDaTarefa.AindaGerando
+            }
+        } catch (e: Exception) {
+            ResultadoDaConsultaUnicaDoVideoGeradoViaMcpPeloIdDaTarefa.Falhou(e.message ?: "Falha ao consultar o Topview.")
+        }
+    }
+
     /** Uma consulta de `topview_query_task`; baixa o vídeo se já estiver pronto. */
     fun consultarVideoDaTarefaUmaVez(
         taskId: String,
@@ -312,7 +471,7 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
     }
 
     /** Timeout aqui quer dizer «ainda sem resultado nesta consulta». */
-    private fun consultarEstadoDaTarefa(taskType: String, taskId: String): EsperaDaTarefaTopview {
+    private fun consultarEstadoDaTarefa(taskType: String, taskId: String, imagem: Boolean = false): EsperaDaTarefaTopview {
         val req = JSONObject()
             .put("taskType", taskType)
             .put("taskId", taskId)
@@ -330,15 +489,16 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
         if (ExtracaoDaUrlDoResultadoDaTarefaTopview.tarefaFalhou(util)) {
             return EsperaDaTarefaTopview.Falha(ExtracaoDaUrlDoResultadoDaTarefaTopview.mensagemDeErro(util))
         }
-        return ExtracaoDaUrlDoResultadoDaTarefaTopview.urlDoVideo(util)
+        val url = if (imagem) ExtracaoDaUrlDoResultadoDaTarefaTopview.urlDaImagem(util) else ExtracaoDaUrlDoResultadoDaTarefaTopview.urlDoVideo(util)
+        return url
             ?.let { EsperaDaTarefaTopview.Url(it) }
             ?: EsperaDaTarefaTopview.Timeout
     }
 
-    private fun esperarUrlDaTarefa(taskType: String, taskId: String): EsperaDaTarefaTopview {
+    private fun esperarUrlDaTarefa(taskType: String, taskId: String, imagem: Boolean = false): EsperaDaTarefaTopview {
         val limite = System.currentTimeMillis() + TIMEOUT_MS
         while (System.currentTimeMillis() < limite) {
-            val estado = consultarEstadoDaTarefa(taskType, taskId)
+            val estado = consultarEstadoDaTarefa(taskType, taskId, imagem)
             if (estado != EsperaDaTarefaTopview.Timeout) return estado
             Thread.sleep(POLL_MS)
         }
@@ -671,7 +831,11 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
         const val TIMEOUT_MS = 10 * 60 * 1000L
         const val POLL_MS = 4_000L
         const val TOOL_GENERATE_VIDEO = "topview_generate_video"
+        const val TOOL_GENERATE_IMAGE = "topview_generate_image"
         const val TOOL_GET_GENERATION_CONFIG = "topview_get_generation_config"
+
+        /** Pedidos por tarefa quando o geral falha (os nomes vêm do schema da ferramenta). */
+        private val TAREFAS_DE_VIDEO = listOf("text_to_video", "image_to_video", "omni_reference")
         const val TOOL_QUERY_TASK = "topview_query_task"
         const val TOOL_UPLOAD_CREDENTIAL = "ta_upload_credential"
         const val TOOL_UPLOAD_CHECK = "ta_upload_check_file"

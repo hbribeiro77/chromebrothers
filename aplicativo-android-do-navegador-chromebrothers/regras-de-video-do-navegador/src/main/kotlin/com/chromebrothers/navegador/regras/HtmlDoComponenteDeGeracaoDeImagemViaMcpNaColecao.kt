@@ -174,7 +174,7 @@ function informarModelo() {
   aplicarLimites(r);
   pintarDicaDasRefs();
 }
-var NOMES_DOS_MCPS = { higgsfield: "Higgsfield", sjinn: "Sjinn", magnific: "Magnific" };
+var NOMES_DOS_MCPS = { higgsfield: "Higgsfield", sjinn: "Sjinn", magnific: "Magnific", topview: "Topview" };
 var mcpsEl = document.getElementById("mcps");
 var cardsPorId = {};
 var vistos = {};
@@ -405,7 +405,8 @@ function carregarModelos() {
   opcaoUnica("", "Carregando…");
   var r = ponte(function () { return chromebrothers.listarModelosGeracao(mcps.join(",")); });
   if (!r.ok) {
-    if (mcps.length === 1) opcaoUnica(MODELO_PADRAO, "Erro — Nano Banana 2.1");
+    // Só o Higgsfield conhece o modelo padrão; nos outros, gerar com ele falharia.
+    if (mcps.length === 1 && mcps[0] === "higgsfield") opcaoUnica(MODELO_PADRAO, "Erro — Nano Banana 2.1");
     else opcaoUnica("", "Erro ao listar");
     mostrar(r.erro || "Falha ao listar modelos.", true);
     return;
@@ -415,7 +416,7 @@ function carregarModelos() {
     mostrar("Nenhum modelo comum aos MCPs marcados.", true);
     return;
   }
-  preencher(selModelo, r.itens);
+  preencherComRecentes(selModelo, r.itens, "imagem", mcps);
   selecionarModeloPadrao(anterior);
   mostrar(mcps.length > 1 ? "Só aparecem os modelos que existem em todos os MCPs marcados." : "");
   informarModelo();
@@ -870,6 +871,7 @@ function gerar() {
 }
 
 ${TrechoDosElementosNosGeradores.JS}
+${TrechoDosModelosRecentesNosGeradores.JS}
 pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });

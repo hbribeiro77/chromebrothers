@@ -10,8 +10,11 @@ import org.json.JSONObject
  * Tolerante ao formato: procura `models[]` no `structuredContent` ou no texto JSON do `content`.
  */
 object LeituraDosModelosDaConfiguracaoDoTopview {
-    fun jsonParaPonte(brutoDoToolsCall: String): String {
-        val modelos = modelos(brutoDoToolsCall)
+    fun jsonParaPonte(brutoDoToolsCall: String): String = jsonParaPonte(listOf(brutoDoToolsCall))
+
+    /** Junta os modelos de várias respostas (uma por tipo de tarefa), sem repetir. */
+    fun jsonParaPonte(brutos: List<String>): String {
+        val modelos = brutos.flatMap { modelos(it) }.distinctBy { it.first }
         if (modelos.isEmpty()) error("O Topview não devolveu modelos de vídeo.")
         val itens = JSONArray()
         modelos.forEach { (id, nome) -> itens.put(JSONObject().put("id", id).put("nome", nome)) }

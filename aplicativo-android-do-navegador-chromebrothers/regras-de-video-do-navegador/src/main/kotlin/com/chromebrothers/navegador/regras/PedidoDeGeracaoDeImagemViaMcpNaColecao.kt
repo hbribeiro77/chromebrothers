@@ -20,7 +20,8 @@ data class PedidoDeGeracaoDeImagemViaMcpNaColecao(
         const val MCP_HIGGSFIELD = "higgsfield"
         const val MCP_SJINN = "sjinn"
         const val MCP_MAGNIFIC = "magnific"
-        val MCPS_CONHECIDOS = setOf(MCP_HIGGSFIELD, MCP_SJINN, MCP_MAGNIFIC)
+        const val MCP_TOPVIEW = "topview"
+        val MCPS_CONHECIDOS = setOf(MCP_HIGGSFIELD, MCP_SJINN, MCP_MAGNIFIC, MCP_TOPVIEW)
 
         /** Default do componente da coleção (não altera o default do chat). */
         const val MODELO_PADRAO_DA_COLECAO = "nano_banana_2_1"
@@ -38,6 +39,8 @@ data class PedidoDeGeracaoDeImagemViaMcpNaColecao(
         fun modeloPadraoPara(mcp: String): String = when (mcp) {
             MCP_SJINN -> MODELO_PADRAO_DA_COLECAO_SJINN
             MCP_MAGNIFIC -> MODELO_PADRAO_DA_COLECAO_MAGNIFIC
+            // Topview: a lista vem do serviço, sem padrão fixo (o gerador manda o escolhido).
+            MCP_TOPVIEW -> ""
             else -> MODELO_PADRAO_DA_COLECAO
         }
 
@@ -77,6 +80,7 @@ data class PedidoDeGeracaoDeImagemViaMcpNaColecao(
             val desconhecido = mcps.firstOrNull { it !in MCPS_CONHECIDOS }
             return when {
                 prompt.isEmpty() -> ResultadoDoPedidoDeGeracaoDeImagemViaMcp.Recusado("Faltou o prompt.")
+                modelo.isBlank() -> ResultadoDoPedidoDeGeracaoDeImagemViaMcp.Recusado("Escolha um modelo.")
                 prompt.length > GeracaoDeImagemEVideoPeloHiggsfieldNoChat.LIMITE_DO_PROMPT ->
                     ResultadoDoPedidoDeGeracaoDeImagemViaMcp.Recusado("O prompt passou do limite.")
                 desconhecido != null ->
@@ -115,7 +119,7 @@ object RespostaJsonDaPonteDeGeracaoMcp {
         """{"ok":false,"erro":"${TextoJsonDoChat.escapar(mensagem)}"}"""
     fun okAndamento() = """{"ok":true,"andamento":true}"""
     fun okMcps() =
-        """{"ok":true,"itens":[{"id":"higgsfield","nome":"Higgsfield"},{"id":"sjinn","nome":"Sjinn"},{"id":"magnific","nome":"Magnific"}]}"""
+        """{"ok":true,"itens":[{"id":"higgsfield","nome":"Higgsfield"},{"id":"sjinn","nome":"Sjinn"},{"id":"magnific","nome":"Magnific"},{"id":"topview","nome":"Topview"}]}"""
     fun okLimpar() = """{"ok":true}"""
 
     /** Converte caminho absoluto do disco em `file://…` aceito pelo lift-and-drag da coleção. */
