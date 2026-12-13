@@ -23,11 +23,8 @@ data class AudioDoProjetoDeVideo(
     val volume: Float = 1f,
     /** Clipe de onde o áudio foi separado ("" = veio de fora): "Juntar de volta" devolve a ele. */
     val idDoClipe: String = "",
-    /**
-     * Faixa em que o bloco fica (0 = a de cima); -1 = a primeira livre. Fica gravada para o bloco
-     * não trocar de lugar com os outros ao ser arrastado.
-     */
-    val faixa: Int = -1,
+    /** Trilha em que o bloco fica ([TrilhaDeAudio.id]); "" = a primeira livre (ver [TrilhasDoProjetoDeVideoDoEstudio.organizar]). */
+    val trilha: String = "",
     /**
      * Clipe a que o bloco está vinculado ("" = solto). Vinculado, o bloco não arrasta e acompanha o
      * clipe quando ele muda de lugar na linha do tempo (para o som não sair de sincronia com a imagem).
@@ -93,9 +90,8 @@ object EdicaoDosAudiosDoProjetoDeVideo {
         p.copy(audios = p.audios + audio.copy(posicaoMs = audio.posicaoMs.coerceAtLeast(0L)))
 
     fun mover(p: ProjetoDeVideoDoEstudio, indice: Int, posicaoMs: Long): ProjetoDeVideoDoEstudio {
-        val fixo = fixarFaixas(p)
-        val a = fixo.audios.getOrNull(indice) ?: return p
-        return trocar(fixo, indice, a.copy(posicaoMs = posicaoMs.coerceAtLeast(0L)))
+        val a = p.audios.getOrNull(indice) ?: return p
+        return trocar(p, indice, a.copy(posicaoMs = posicaoMs.coerceAtLeast(0L)))
     }
 
     /**
@@ -155,20 +151,12 @@ object EdicaoDosAudiosDoProjetoDeVideo {
         return if (mudou) depois.copy(audios = audios) else depois
     }
 
-    /** Grava em cada bloco a faixa em que ele está agora (antes de mexer, para nada trocar de lugar). */
-    fun fixarFaixas(p: ProjetoDeVideoDoEstudio): ProjetoDeVideoDoEstudio {
-        val f = faixas(p)
-        if (p.audios.indices.all { p.audios[it].faixa == f[it] }) return p
-        return p.copy(audios = p.audios.mapIndexed { i, a -> a.copy(faixa = f[i]) })
-    }
-
     /**
      * Novo início/fim (ms do arquivo). Aparar o início mexe a posição junto, para o fim do bloco
      * ficar parado na linha do tempo (como aparar pela alça esquerda).
      */
-    fun aparar(p0: ProjetoDeVideoDoEstudio, indice: Int, inicioMs: Long? = null, fimMs: Long? = null): ProjetoDeVideoDoEstudio {
-        val p = fixarFaixas(p0)
-        val a = p.audios.getOrNull(indice) ?: return p0
+    fun aparar(p: ProjetoDeVideoDoEstudio, indice: Int, inicioMs: Long? = null, fimMs: Long? = null): ProjetoDeVideoDoEstudio {
+        val a = p.audios.getOrNull(indice) ?: return p
         var inicio = a.inicioMs
         var fim = a.fimMs
         var posicao = a.posicaoMs
@@ -216,36 +204,10 @@ object EdicaoDosAudiosDoProjetoDeVideo {
         return trocar(p, indice, a.copy(volume = volume.coerceIn(VOLUMES.first(), VOLUMES.last())))
     }
 
-    /**
-     * Em que faixa cada bloco fica (mesma ordem de [ProjetoDeVideoDoEstudio.audios]): blocos que se
-     * sobrepõem vão para faixas diferentes; cada bloco na primeira faixa livre na posição dele.
-     */
-    /**
-     * Faixa de cada bloco. Quem tem faixa gravada fica nela (se não bater em outro); os demais vão para a
-     * primeira faixa livre, na ordem em que começam. Faixas vazias no meio somem (as de baixo sobem).
-     */
+    /** Índice da trilha (em [ProjetoDeVideoDoEstudio.trilhasDeAudio], já organizadas) de cada bloco. */
     fun faixas(p: ProjetoDeVideoDoEstudio): List<Int> {
-        val faixaDe = IntArray(p.audios.size) { -1 }
-        val ocupadas = mutableListOf<MutableList<AudioDoProjetoDeVideo>>()
-        fun livre(f: Int, a: AudioDoProjetoDeVideo) =
-            ocupadas.getOrNull(f)?.none { o -> a.posicaoMs < o.fimNaLinhaMs && o.posicaoMs < a.fimNaLinhaMs } ?: true
-        fun por(i: Int, f: Int) {
-            while (ocupadas.size <= f) ocupadas += mutableListOf<AudioDoProjetoDeVideo>()
-            ocupadas[f] += p.audios[i]
-            faixaDe[i] = f
-        }
-        p.audios.indices.filter { p.audios[it].faixa >= 0 }.forEach { i ->
-            if (livre(p.audios[i].faixa, p.audios[i])) por(i, p.audios[i].faixa)
-        }
-        p.audios.indices.filter { faixaDe[it] < 0 }
-            .sortedWith(compareBy({ p.audios[it].posicaoMs }, { it }))
-            .forEach { i ->
-                var f = 0
-                while (!livre(f, p.audios[i])) f++
-                por(i, f)
-            }
-        val usadas = faixaDe.toSortedSet().toList()
-        return faixaDe.map { usadas.indexOf(it) }
+        val o = TrilhasDoProjetoDeVideoDoEstudio.organizar(p)
+        return o.audios.map { a -> o.trilhasDeAudio.indexOfFirst { it.id == a.trilha } }
     }
 
     fun numeroDeFaixas(p: ProjetoDeVideoDoEstudio): Int = faixas(p).maxOrNull()?.plus(1) ?: 0
@@ -263,15 +225,17 @@ object EdicaoDosAudiosDoProjetoDeVideo {
      * Nada passa de [limiteMs] (o fim do vídeo): o bloco que passa é cortado; o que começa depois some.
      * Faixas que ficam sem trecho nenhum não entram.
      */
-    fun pedacosDasFaixas(p: ProjetoDeVideoDoEstudio, limiteMs: Long): List<List<PedacoDaFaixaDeAudio>> {
+    fun pedacosDasFaixas(p0: ProjetoDeVideoDoEstudio, limiteMs: Long): List<List<PedacoDaFaixaDeAudio>> {
+        val p = TrilhasDoProjetoDeVideoDoEstudio.organizar(p0)
         val f = faixas(p)
         val quantas = f.maxOrNull()?.plus(1) ?: 0
         return (0 until quantas).mapNotNull { faixa ->
             val pedacos = mutableListOf<PedacoDaFaixaDeAudio>()
             var cursor = 0L
             p.audios.indices.filter { f[it] == faixa }.sortedBy { p.audios[it].posicaoMs }.forEach { i ->
-                val a = p.audios[i]
-                if (a.posicaoMs >= limiteMs) return@forEach
+                // Volume do bloco × trilha × grupo; mudo vira silêncio.
+                val a = p.audios[i].let { it.copy(volume = TrilhasDoProjetoDeVideoDoEstudio.volumeEfetivo(p, it)) }
+                if (a.posicaoMs >= limiteMs || a.volume == 0f) return@forEach
                 val naLinha = minOf(a.duracaoNaLinhaMs, limiteMs - a.posicaoMs)
                 val fim = minOf(a.fimMs, a.inicioMs + (naLinha * a.velocidade.toDouble()).roundToLong())
                 if (fim - a.inicioMs < 50L) return@forEach

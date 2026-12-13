@@ -71,7 +71,9 @@ class TesteDosAudiosDoProjetoDeVideoDoEstudio {
     @Test
     fun arrastarUmDosEmpilhadosNaoTrocaAsFaixas() {
         // Separação em trilhas: quatro blocos começando juntos, um por faixa, na ordem da lista.
-        val p = projeto.copy(audios = listOf(audio("o", 0), audio("v", 0), audio("e", 0), audio("m", 0)))
+        val p = TrilhasDoProjetoDeVideoDoEstudio.organizar(
+            projeto.copy(audios = listOf(audio("o", 0), audio("v", 0), audio("e", 0), audio("m", 0))),
+        )
         assertEquals(listOf(0, 1, 2, 3), A.faixas(p))
         // Empurrar a voz para a direita: ela continua na faixa 1, a música na 3.
         val movido = A.mover(p, 1, 300)
@@ -95,7 +97,9 @@ class TesteDosAudiosDoProjetoDeVideoDoEstudio {
 
     @Test
     fun pedacosTemSilencioECortamNoFimDoVideo() {
-        val p = projeto.copy(audios = listOf(audio("x", 1_000), audio("y", 4_000), audio("z", 7_000)))
+        val p = TrilhasDoProjetoDeVideoDoEstudio.organizar(
+            projeto.copy(audios = listOf(audio("x", 1_000), audio("y", 4_000), audio("z", 7_000))),
+        )
         val faixas = A.pedacosDasFaixas(p, limiteMs = 5_000)
         assertEquals(1, faixas.size)
         assertEquals(

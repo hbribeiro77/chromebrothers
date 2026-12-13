@@ -33,6 +33,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.CompositionPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.chromebrothers.navegador.regras.AudioDoProjetoDeVideo
+import com.chromebrothers.navegador.LinhaDoTempoDoEditorDeVideo.AcaoDoCabecalho
 import com.chromebrothers.navegador.regras.ClipeDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
@@ -73,6 +74,7 @@ class EditorDeVideoDoEstudio(
     private val trabalho = Executors.newSingleThreadExecutor()
     private val E = EdicaoDoProjetoDeVideoDoEstudio
     private val EA = EdicaoDosAudiosDoProjetoDeVideo
+    private val T = com.chromebrothers.navegador.regras.TrilhasDoProjetoDeVideoDoEstudio
 
     private var idDoProjeto: String? = null
     private var projeto = ProjetoDeVideoDoEstudio()
@@ -151,6 +153,9 @@ class EditorDeVideoDoEstudio(
             override fun aoSelecionarAudio(indice: Int?) = atualizarFerramentas()
 
             override fun aoSegurarAudio(indice: Int) = escolherSeparacaoDeSons(indice)
+
+            override fun aoTocarNoCabecalho(alvo: LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho, acao: LinhaDoTempoDoEditorDeVideo.AcaoDoCabecalho) =
+                tocarNoCabecalho(alvo, acao)
 
             override fun aoTentarMoverAudioVinculado(indice: Int) {
                 Toast.makeText(activity, R.string.estudio_audio_vinculado_nao_move, Toast.LENGTH_SHORT).show()
@@ -351,13 +356,30 @@ class EditorDeVideoDoEstudio(
             }
         }
 
-        override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+        /** A prévia mudou de tamanho (a linha do tempo cresceu ou encolheu): pausado, nenhum quadro novo
+         *  chega e o antigo fica esticado (um seek no mesmo ponto não basta); um seek de 1 ms ao lado redesenha. */
+        private var tamanho = 0 to 0
+
+        override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {
+            val anterior = tamanho
+            tamanho = width to height
+            if (anterior.first == 0 || anterior == tamanho) return
+            principal.removeCallbacks(redesenharPrevia)
+            principal.postDelayed(redesenharPrevia, 120L)
+        }
 
         override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
             if (player == null) return
             soltarPlayer()
             playerSoltoPelaSuperficie = true
         }
+    }
+
+    private val redesenharPrevia = Runnable {
+        val p = player ?: return@Runnable
+        if (p.isPlaying || !estaAberto()) return@Runnable
+        val ms = p.currentPosition
+        p.seekTo(if (ms > 0) ms - 1 else ms + 1)
     }
 
     private val acompanhamento = object : Runnable {
@@ -401,8 +423,8 @@ class EditorDeVideoDoEstudio(
         selecionar: Int? = linha.selecionado,
         audio: Int? = linha.audioSelecionado,
     ) {
-        // Mexeu nos clipes: os áudios vinculados acompanham a imagem do clipe deles.
-        val novo = EA.acompanharClipes(projeto, mudanca)
+        // Mexeu nos clipes: os áudios vinculados acompanham a imagem do clipe deles. Cada bloco numa trilha.
+        val novo = T.organizar(EA.acompanharClipes(projeto, mudanca))
         if (novo == projeto) return
         desfazer.addLast(projeto)
         while (desfazer.size > 60) desfazer.removeFirst()
@@ -410,7 +432,8 @@ class EditorDeVideoDoEstudio(
         trocarProjeto(novo, posicaoMs, selecionar, audio)
     }
 
-    private fun trocarProjeto(novo: ProjetoDeVideoDoEstudio, posicaoMs: Long, selecionar: Int?, audio: Int? = null) {
+    private fun trocarProjeto(novoSemOrdem: ProjetoDeVideoDoEstudio, posicaoMs: Long, selecionar: Int?, audio: Int? = null) {
+        val novo = T.organizar(novoSemOrdem)
         projeto = novo
         linha.projeto = novo
         linha.audioSelecionado = audio?.takeIf { it in novo.audios.indices && selecionar == null }
@@ -1358,6 +1381,56 @@ class EditorDeVideoDoEstudio(
         modal.mostrar()
     }
 
+    // ---- coluna de trilhas ----
+
+    private fun tocarNoCabecalho(alvo: LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho, acao: LinhaDoTempoDoEditorDeVideo.AcaoDoCabecalho) {
+        when (alvo) {
+            LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Video -> when (acao) {
+                AcaoDoCabecalho.VISIVEL -> aplicar(T.alternarVideoVisivel(projeto))
+                AcaoDoCabecalho.MUDO -> aplicar(T.alternarVideoMudo(projeto))
+                AcaoDoCabecalho.VOLUME -> escolherVolumeDaTrilha(activity.getString(R.string.estudio_video_da_trilha), projeto.trilhaDeVideo.volume) {
+                    aplicar(T.definirVolumeDoVideo(projeto, it))
+                }
+                else -> Unit
+            }
+            is LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Trilha -> {
+                val t = T.trilha(projeto, alvo.id) ?: return
+                when (acao) {
+                    AcaoDoCabecalho.MUDO -> aplicar(T.alternarMudoDaTrilha(projeto, t.id))
+                    AcaoDoCabecalho.VOLUME -> escolherVolumeDaTrilha(t.nome, t.volume) { aplicar(T.definirVolumeDaTrilha(projeto, t.id, it)) }
+                    AcaoDoCabecalho.NOME -> renomear(R.string.estudio_renomear_trilha, t.nome) { aplicar(T.renomearTrilha(projeto, t.id, it)) }
+                    else -> Unit
+                }
+            }
+            is LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Grupo -> {
+                val g = T.grupo(projeto, alvo.id) ?: return
+                when (acao) {
+                    AcaoDoCabecalho.EXPANDIR -> aplicar(T.alternarGrupoExpandido(projeto, g.id), audio = null)
+                    AcaoDoCabecalho.MUDO -> aplicar(T.alternarMudoDoGrupo(projeto, g.id))
+                    AcaoDoCabecalho.VOLUME -> escolherVolumeDaTrilha(g.nome, g.volume) { aplicar(T.definirVolumeDoGrupo(projeto, g.id, it)) }
+                    AcaoDoCabecalho.NOME -> renomear(R.string.estudio_renomear_grupo, g.nome) { aplicar(T.renomearGrupo(projeto, g.id, it)) }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun escolherVolumeDaTrilha(nome: String, atual: Float, aoEscolher: (Float) -> Unit) {
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_volume_da_trilha, nome), larguraDp = 420)
+        EA.VOLUMES.filter { it > 0f }.forEach { v ->
+            modal.opcao("${(v * 100).toInt()}%", marcada = v == atual) { aoEscolher(v) }
+        }
+        modal.botao(activity.getString(R.string.estudio_cancelar))
+        modal.mostrar()
+    }
+
+    private fun renomear(titulo: Int, atual: String, aoConfirmar: (String) -> Unit) {
+        CaixaDeConfirmacaoDoNavegador.pedirTexto(
+            activity, activity.getString(titulo), "", atual, activity.getString(R.string.estudio_renomear),
+            corConfirmar = Color.parseColor("#8AB4F8"),
+        ) { aoConfirmar(it) }
+    }
+
     private fun formatarCreditos(v: Double) = if (v == v.toLong().toDouble()) v.toLong().toString() else "%.2f".format(v).trimEnd('0').trimEnd(',', '.')
 
     /** Bloco novo com o som de [arquivo], no lugar de [bloco] (mesma posição, velocidade e volume). */
@@ -1403,7 +1476,12 @@ class EditorDeVideoDoEstudio(
                 val original = projeto.audios[i].let {
                     it.copy(volume = 0f, titulo = if (it.titulo.startsWith("Original · ")) it.titulo else "Original · ${it.titulo}")
                 }
-                aplicar(EA.trocarPor(projeto, i, listOf(original) + separados.filterNotNull()), selecionar = null, audio = i)
+                val (voz, efeitos, musica) = separados.filterNotNull()
+                val agrupado = T.agruparSeparacao(
+                    projeto, i, activity.getString(R.string.estudio_grupo_da_separacao),
+                    listOf("Original" to original, "Voz" to voz, "Efeitos" to efeitos, "Música" to musica),
+                )
+                aplicar(agrupado, selecionar = null, audio = i)
                 Toast.makeText(activity, R.string.estudio_trilhas_prontas, Toast.LENGTH_LONG).show()
             }
         }

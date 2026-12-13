@@ -21,6 +21,7 @@ import android.widget.OverScroller
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.ImaDaLinhaDoTempoDoEstudio
+import com.chromebrothers.navegador.regras.TrilhasDoProjetoDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.ProjetoDeVideoDoEstudio
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -52,7 +53,17 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         fun aoSegurarAudio(indice: Int) = Unit
         /** Tentou arrastar um bloco vinculado ao vídeo (ele não sai do lugar). */
         fun aoTentarMoverAudioVinculado(indice: Int) = Unit
+        /** Toque num controle da coluna de trilhas (toque longo no nome: [AcaoDoCabecalho.NOME]). */
+        fun aoTocarNoCabecalho(alvo: AlvoDoCabecalho, acao: AcaoDoCabecalho) = Unit
     }
+
+    sealed class AlvoDoCabecalho {
+        object Video : AlvoDoCabecalho()
+        data class Trilha(val id: String) : AlvoDoCabecalho()
+        data class Grupo(val id: String) : AlvoDoCabecalho()
+    }
+
+    enum class AcaoDoCabecalho { VISIVEL, MUDO, VOLUME, EXPANDIR, NOME }
 
     var ouvinte: Ouvinte? = null
     var projeto = ProjetoDeVideoDoEstudio()
@@ -60,7 +71,9 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             field = valor
             if (selecionado != null && selecionado!! !in valor.clipes.indices) selecionado = null
             if (audioSelecionado != null && audioSelecionado!! !in valor.audios.indices) audioSelecionado = null
-            faixasDosAudios = EdicaoDosAudiosDoProjetoDeVideo.faixas(valor)
+            linhasDeAudio = TrilhasDoProjetoDeVideoDoEstudio.linhas(valor)
+            faixasDosAudios = TrilhasDoProjetoDeVideoDoEstudio.linhaDosBlocos(valor)
+            organizado = TrilhasDoProjetoDeVideoDoEstudio.organizar(valor)
             val faixas = faixasVisiveis()
             if (faixas != faixasMedidas) {
                 faixasMedidas = faixas
@@ -83,12 +96,20 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             invalidate()
         }
 
-    /** Faixa de cada bloco de áudio (mesma ordem de projeto.audios). */
+    /** Linha (abaixo da do vídeo) de cada bloco de áudio (mesma ordem de projeto.audios). */
     private var faixasDosAudios: List<Int> = emptyList()
+    private var linhasDeAudio: List<TrilhasDoProjetoDeVideoDoEstudio.Linha> = emptyList()
+    /** O projeto com as trilhas em ordem (nomes, mudo e volume da coluna saem dele). */
+    private var organizado = ProjetoDeVideoDoEstudio()
     private var faixasMedidas = 1
 
-    /** Sempre ao menos uma faixa à mostra: vazia, ela é o lugar de soltar áudio. */
-    private fun faixasVisiveis(): Int = maxOf(1, (faixasDosAudios.maxOrNull() ?: -1) + 1)
+    /** Sempre ao menos uma linha à mostra: vazia, ela é o lugar de soltar áudio. */
+    private fun faixasVisiveis(): Int = maxOf(1, linhasDeAudio.size)
+
+    /** Bloco da [linha] sob [ms] (o de cima, se o grupo recolhido tiver vários). */
+    private fun blocoEm(ms: Long, linha: Int): Int? = projeto.audios.indices.lastOrNull { i ->
+        faixasDosAudios.getOrNull(i) == linha && ms >= projeto.audios[i].posicaoMs && ms < projeto.audios[i].fimNaLinhaMs
+    }
 
     /** Posicionamento magnético ao arrastar/aparar (ver [ImaDaLinhaDoTempoDoEstudio]). */
     var ima = true
@@ -149,6 +170,10 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
     private var pxPorSegundo = 60f * d
     private val pxPorMs get() = pxPorSegundo / 1000f
 
+    /** Coluna fixa à esquerda com o nome e os controles de cada trilha. */
+    private val larguraDoCabecalho = 168f * d
+    /** Meio da área da linha do tempo (à direita da coluna): onde fica a agulha. */
+    private val centro get() = larguraDoCabecalho + (width - larguraDoCabecalho) / 2f
     private val alturaDaRegua = 18f * d
     private val alturaDoClipe = 58f * d
     private val larguraDaAlca = 14f * d
@@ -288,13 +313,15 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         ouvinte?.aoNavegar(limitada)
     }
 
-    private fun xDe(ms: Long): Float = width / 2f + (ms - posicaoMs) * pxPorMs
-    private fun msDe(x: Float): Long = posicaoMs + ((x - width / 2f) / pxPorMs).roundToLong()
+    private fun xDe(ms: Long): Float = centro + (ms - posicaoMs) * pxPorMs
+    private fun msDe(x: Float): Long = posicaoMs + ((x - centro) / pxPorMs).roundToLong()
 
     // ---- desenho ----
 
     override fun onDraw(canvas: Canvas) {
         val topo = alturaDaRegua + 6f * d
+        canvas.save()
+        canvas.clipRect(larguraDoCabecalho, 0f, width.toFloat(), height.toFloat())
         desenharRegua(canvas)
         var inicio = 0L
         projeto.clipes.forEachIndexed { i, c ->
@@ -322,12 +349,114 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             retangulo.set(x - 3f * d, topo - 4f * d, x + 3f * d, topo + alturaDoClipe + 4f * d)
             canvas.drawRoundRect(retangulo, 3f * d, 3f * d, tintaDaAlca)
         }
-        val meio = width / 2f
+        if (!organizado.trilhaDeVideo.visivel) {
+            // Trilha escondida: a imagem sai preta.
+            retangulo.set(larguraDoCabecalho, topo, width.toFloat(), topo + alturaDoClipe)
+            canvas.drawRect(retangulo, tintaDoEscondido)
+        }
+        val meio = centro
         canvas.drawLine(meio, alturaDaRegua, meio, height.toFloat(), tintaDaAgulha)
         guiaMs?.let { ms ->
             val x = xDe(ms)
             canvas.drawLine(x, alturaDaRegua, x, height.toFloat(), tintaDaGuia)
         }
+        canvas.restore()
+        desenharCabecalho(canvas)
+    }
+
+    private val tintaDoEscondido = Paint().apply { color = Color.parseColor("#B0000000") }
+    private val tintaDoFundoDoCabecalho = Paint().apply { color = Color.parseColor("#16191F") }
+    private val tintaDaDivisaDoCabecalho = Paint().apply {
+        color = Color.parseColor("#2A2F38")
+        strokeWidth = 1f * d
+    }
+    private val tintaDoNomeDaTrilha = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E8EAED")
+        textSize = 12f * d
+    }
+    private val tintaDoControle = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#AEB4BE")
+        textSize = 11f * d
+    }
+    private val tintaDoIcone = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 13f * d }
+
+    /** Onde cada controle da coluna foi desenhado (para o toque). */
+    private data class Zona(val caixa: RectF, val alvo: AlvoDoCabecalho, val acao: AcaoDoCabecalho)
+    private val zonas = mutableListOf<Zona>()
+    /** Faixa vertical de cada linha da coluna (o toque longo renomeia o que estiver nela). */
+    private val linhasDoCabecalho = mutableListOf<Pair<ClosedFloatingPointRange<Float>, AlvoDoCabecalho>>()
+
+    private fun desenharCabecalho(canvas: Canvas) {
+        zonas.clear()
+        linhasDoCabecalho.clear()
+        val c = larguraDoCabecalho
+        canvas.drawRect(0f, 0f, c, height.toFloat(), tintaDoFundoDoCabecalho)
+        canvas.drawLine(c, 0f, c, height.toFloat(), tintaDaDivisaDoCabecalho)
+        canvas.drawText("Trilhas", 10f * d, alturaDaRegua - 4f * d, tintaDoControle)
+        // Vídeo: nome em cima, olho, som e volume embaixo.
+        val v = organizado.trilhaDeVideo
+        val topoV = topoDoClipe
+        canvas.drawText("🎬 Vídeo", 10f * d, topoV + 18f * d, tintaDoNomeDaTrilha)
+        val linhaDosControles = topoV + alturaDoClipe - 14f * d
+        controle(canvas, if (v.visivel) "👁" else "🚫", 10f * d, linhaDosControles, AlvoDoCabecalho.Video, AcaoDoCabecalho.VISIVEL)
+        controle(canvas, if (v.mudo) "🔇" else "🔊", 42f * d, linhaDosControles, AlvoDoCabecalho.Video, AcaoDoCabecalho.MUDO)
+        volumeNaColuna(canvas, v.volume, v.mudo, 74f * d, linhaDosControles, AlvoDoCabecalho.Video)
+        linhasDoCabecalho += (topoV..topoV + alturaDoClipe) to AlvoDoCabecalho.Video
+        canvas.drawLine(0f, topoV + alturaDoClipe + 4f * d, c, topoV + alturaDoClipe + 4f * d, tintaDaDivisaDoCabecalho)
+        // Áudio: uma linha por trilha solta, grupo ou trilha de grupo expandido.
+        if (linhasDeAudio.isEmpty()) {
+            tintaDoControle.alpha = 140
+            canvas.drawText("♪ Áudio", 10f * d, topoDaFaixa(0) + alturaDoAudio / 2f + 4f * d, tintaDoControle)
+            tintaDoControle.alpha = 255
+        }
+        linhasDeAudio.forEachIndexed { r, linha ->
+            val topo = topoDaFaixa(r)
+            val base = topo + alturaDoAudio / 2f + 4f * d
+            val (alvo, nome, mudo, volume) = when (linha) {
+                is TrilhasDoProjetoDeVideoDoEstudio.Linha.Trilha -> {
+                    val tr = TrilhasDoProjetoDeVideoDoEstudio.trilha(organizado, linha.id)
+                    Quatro(AlvoDoCabecalho.Trilha(linha.id), tr?.nome.orEmpty(), tr?.mudo == true, tr?.volume ?: 1f)
+                }
+                is TrilhasDoProjetoDeVideoDoEstudio.Linha.Grupo -> {
+                    val g = TrilhasDoProjetoDeVideoDoEstudio.grupo(organizado, linha.id)
+                    Quatro(AlvoDoCabecalho.Grupo(linha.id), g?.nome.orEmpty(), g?.mudo == true, g?.volume ?: 1f)
+                }
+            }
+            var x = 10f * d
+            if (linha is TrilhasDoProjetoDeVideoDoEstudio.Linha.Trilha && linha.noGrupo) x += 12f * d
+            val inicioDoNome = x
+            if (linha is TrilhasDoProjetoDeVideoDoEstudio.Linha.Grupo) {
+                val expandido = TrilhasDoProjetoDeVideoDoEstudio.grupo(organizado, linha.id)?.expandido == true
+                canvas.drawText(if (expandido) "▾" else "▸", x, base, tintaDoNomeDaTrilha)
+                x += 14f * d
+            }
+            val espaco = c - 70f * d - x
+            tintaDoNomeDaTrilha.alpha = if (mudo) 110 else 255
+            val texto = android.text.TextUtils.ellipsize(nome, tintaDoNomeDaTrilha, espaco, android.text.TextUtils.TruncateAt.END)
+            canvas.drawText(texto, 0, texto.length, x, base, tintaDoNomeDaTrilha)
+            tintaDoNomeDaTrilha.alpha = 255
+            if (linha is TrilhasDoProjetoDeVideoDoEstudio.Linha.Grupo) {
+                zonas += Zona(RectF(0f, topo, x + espaco, topo + alturaDoAudio), alvo, AcaoDoCabecalho.EXPANDIR)
+            }
+            controle(canvas, if (mudo) "🔇" else "🔊", c - 66f * d, base, alvo, AcaoDoCabecalho.MUDO)
+            volumeNaColuna(canvas, volume, mudo, c - 38f * d, base, alvo)
+            linhasDoCabecalho += (topo..topo + alturaDoAudio) to alvo
+            if (inicioDoNome > 10f * d) canvas.drawLine(14f * d, topo - 2f * d, 14f * d, topo + alturaDoAudio, tintaDaDivisaDoCabecalho)
+        }
+    }
+
+    private data class Quatro(val alvo: AlvoDoCabecalho, val nome: String, val mudo: Boolean, val volume: Float)
+
+    private fun controle(canvas: Canvas, icone: String, x: Float, base: Float, alvo: AlvoDoCabecalho, acao: AcaoDoCabecalho) {
+        canvas.drawText(icone, x, base, tintaDoIcone)
+        zonas += Zona(RectF(x - 6f * d, base - 20f * d, x + 24f * d, base + 10f * d), alvo, acao)
+    }
+
+    private fun volumeNaColuna(canvas: Canvas, volume: Float, mudo: Boolean, x: Float, base: Float, alvo: AlvoDoCabecalho) {
+        tintaDoControle.alpha = if (mudo) 110 else 255
+        canvas.drawText("${(volume * 100).toInt()}%", x, base, tintaDoControle)
+        tintaDoControle.alpha = 255
+        zonas += Zona(RectF(x - 4f * d, base - 20f * d, x + 36f * d, base + 10f * d), alvo, AcaoDoCabecalho.VOLUME)
     }
 
     private val tintaDaGuia = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -339,10 +468,10 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         val audios = projeto.audios
         if (audios.isEmpty()) {
             val topo = topoDaFaixa(0)
-            retangulo.set(4f * d, topo, width - 4f * d, topo + alturaDoAudio)
+            retangulo.set(larguraDoCabecalho + 4f * d, topo, width - 4f * d, topo + alturaDoAudio)
             canvas.drawRoundRect(retangulo, raio, raio, tintaDaFaixaVazia)
             val dica = context.getString(R.string.estudio_faixa_de_audio_vazia)
-            canvas.drawText(dica, 14f * d, topo + alturaDoAudio / 2f + 4f * d, tintaDaDicaDoAudio)
+            canvas.drawText(dica, larguraDoCabecalho + 14f * d, topo + alturaDoAudio / 2f + 4f * d, tintaDaDicaDoAudio)
         }
         audios.forEachIndexed { i, a ->
             val esquerda = xDe(a.posicaoMs)
@@ -350,8 +479,11 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             if (direita < 0 || esquerda > width) return@forEachIndexed
             val topo = topoDaFaixa(faixasDosAudios.getOrElse(i) { 0 })
             retangulo.set(esquerda + 1f * d, topo, direita - 1f * d, topo + alturaDoAudio)
+            val calado = TrilhasDoProjetoDeVideoDoEstudio.volumeEfetivo(organizado, organizado.audios.getOrElse(i) { a }) == 0f
+            tintaDoAudio.alpha = if (calado) 110 else 255
             canvas.drawRoundRect(retangulo, raio / 2, raio / 2, tintaDoAudio)
-            desenharOnda(canvas, a.id, retangulo, a.volume)
+            tintaDoAudio.alpha = 255
+            desenharOnda(canvas, a.id, retangulo, if (calado) 0f else a.volume)
             if (retangulo.width() > 40f * d) {
                 val volume = when {
                     a.volume == 0f -> " · mudo"
@@ -527,7 +659,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             val ms = msDe(e.x)
             if (e.y >= topoDoAudio - espacoEntreFaixas) {
                 val faixa = ((e.y - topoDoAudio) / (alturaDoAudio + espacoEntreFaixas)).toInt().coerceAtLeast(0)
-                val indice = EdicaoDosAudiosDoProjetoDeVideo.indiceEm(projeto, ms, faixa)
+                val indice = blocoEm(ms, faixa)
                 audioSelecionado = if (indice == audioSelecionado) null else indice
                 if (audioSelecionado != null && selecionado != null) {
                     selecionado = null
@@ -551,7 +683,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             if (mexeuNoAudio || aparando != null || pinca.isInProgress) return
             if (e.y < topoDoAudio - espacoEntreFaixas) return
             val faixa = ((e.y - topoDoAudio) / (alturaDoAudio + espacoEntreFaixas)).toInt().coerceAtLeast(0)
-            val indice = EdicaoDosAudiosDoProjetoDeVideo.indiceEm(projeto, msDe(e.x), faixa) ?: return
+            val indice = blocoEm(msDe(e.x), faixa) ?: return
             mexendoNoAudio = null
             if (audioSelecionado != indice) {
                 audioSelecionado = indice
@@ -622,8 +754,49 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         }
     }
 
+    /** O gesto começou na coluna de trilhas: não navega nem seleciona. */
+    private var naColuna = false
+    private var colunaConsumida = false
+    private var yNaColuna = 0f
+    private val segurarNaColuna = Runnable {
+        colunaConsumida = true
+        val alvo = linhasDoCabecalho.firstOrNull { yNaColuna in it.first }?.second ?: return@Runnable
+        if (alvo == AlvoDoCabecalho.Video) return@Runnable
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        ouvinte?.aoTocarNoCabecalho(alvo, AcaoDoCabecalho.NOME)
+    }
+
+    private fun toqueNaColuna(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                colunaConsumida = false
+                yNaColuna = event.y
+                xAoComecar = event.x
+                postDelayed(segurarNaColuna, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            MotionEvent.ACTION_MOVE -> if (abs(event.y - yNaColuna) > 10f * d || abs(event.x - xAoComecar) > 10f * d) {
+                removeCallbacks(segurarNaColuna)
+                colunaConsumida = true
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(segurarNaColuna)
+                naColuna = false
+                if (!colunaConsumida) {
+                    zonas.firstOrNull { it.caixa.contains(event.x, event.y) }?.let { ouvinte?.aoTocarNoCabecalho(it.alvo, it.acao) }
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(segurarNaColuna)
+                naColuna = false
+            }
+        }
+        return true
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         parent?.requestDisallowInterceptTouchEvent(true)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) naColuna = event.x < larguraDoCabecalho
+        if (naColuna) return toqueNaColuna(event)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) guiaMs = null
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

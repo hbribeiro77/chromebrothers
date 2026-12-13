@@ -12,6 +12,7 @@ import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Brightness
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -43,6 +44,10 @@ object MontagemDaComposicaoDoProjetoDeVideo {
                 if (projeto.proporcao.razao != null) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT,
             )
         }
+        // Trilha de vídeo: escondida sai preta; muda/volume valem para o som de todos os clipes.
+        val trilha = projeto.trilhaDeVideo
+        val efeitosDeImagem: List<Effect> = listOfNotNull(apresentacao, if (trilha.visivel) null else Brightness(-1f))
+        val processadoresDoSom = if (trilha.volume == 1f) emptyList() else listOf(volume(trilha.volume))
         val itens = projeto.clipes.map { clipe ->
             if (clipe.ehImagem) {
                 // Imagem parada: vira vídeo de [duracaoDoTrechoMs] a 30 qps.
@@ -55,7 +60,7 @@ object MontagemDaComposicaoDoProjetoDeVideo {
                 return@map EditedMediaItem.Builder(imagem)
                     .setDurationUs(duracao * 1000)
                     .setFrameRate(30)
-                    .setEffects(Effects(emptyList(), listOfNotNull(apresentacao)))
+                    .setEffects(Effects(emptyList(), efeitosDeImagem))
                     .build()
             }
             val midia = MediaItem.Builder()
@@ -70,9 +75,9 @@ object MontagemDaComposicaoDoProjetoDeVideo {
             EditedMediaItem.Builder(midia)
                 // A prévia (CompositionPlayer) exige a duração do arquivo inteiro, antes do recorte.
                 .setDurationUs(clipe.duracaoDaFonteMs * 1000)
-                .setRemoveAudio(clipe.semAudio)
+                .setRemoveAudio(clipe.semAudio || trilha.mudo)
                 .apply { if (clipe.velocidade != 1f) setSpeed(velocidadeFixa(clipe.velocidade)) }
-                .setEffects(Effects(emptyList(), listOfNotNull(apresentacao)))
+                .setEffects(Effects(processadoresDoSom, efeitosDeImagem))
                 .build()
         }
         val sequencia = EditedMediaItemSequence.Builder(itens)

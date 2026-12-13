@@ -285,6 +285,12 @@
     <string name="estudio_arquivo_sem_audio">Esse arquivo não tem áudio.</string>
     <string name="estudio_audio_alem_do_fim">Parte do áudio passa do fim do vídeo e fica de fora.</string>
     <string name="estudio_separar_sons">Separar sons</string>
+    <string name="estudio_renomear_trilha">Renomear trilha</string>
+    <string name="estudio_renomear_grupo">Renomear grupo</string>
+    <string name="estudio_renomear">Renomear</string>
+    <string name="estudio_video_da_trilha">Vídeo</string>
+    <string name="estudio_volume_da_trilha">Volume · %1$s</string>
+    <string name="estudio_grupo_da_separacao">Áudio separado</string>
     <string name="estudio_desvincular">Desvincular</string>
     <string name="estudio_vincular">Vincular ao vídeo</string>
     <string name="estudio_audio_vinculado_nao_move">Este áudio está vinculado ao vídeo. Toque em Desvincular para mover.</string>

@@ -41,6 +41,10 @@ data class ProjetoDeVideoDoEstudio(
     val proporcao: ProporcaoDoVideoDoEstudio = ProporcaoDoVideoDoEstudio.ORIGINAL,
     /** Faixa de áudio: blocos independentes dos clipes (ver [EdicaoDosAudiosDoProjetoDeVideo]). */
     val audios: List<AudioDoProjetoDeVideo> = emptyList(),
+    /** Trilhas de áudio, de cima para baixo (ver [TrilhasDoProjetoDeVideoDoEstudio]). */
+    val trilhasDeAudio: List<TrilhaDeAudio> = emptyList(),
+    val grupos: List<GrupoDeTrilhas> = emptyList(),
+    val trilhaDeVideo: TrilhaDeVideo = TrilhaDeVideo(),
 )
 
 object EdicaoDoProjetoDeVideoDoEstudio {
@@ -182,9 +186,19 @@ object EdicaoDoProjetoDeVideoDoEstudio {
             appendLine(
                 listOf(
                     "audio", a.id, a.uri, a.titulo, a.duracaoDaFonteMs, a.inicioMs, a.fimMs,
-                    a.posicaoMs, a.velocidade, a.volume, a.idDoClipe, a.faixa, a.clipeVinculado,
+                    a.posicaoMs, a.velocidade, a.volume, a.idDoClipe, a.trilha, a.clipeVinculado,
                 ).joinToString("\t") { cod(it.toString()) },
             )
+        }
+        p.trilhasDeAudio.forEach { t ->
+            appendLine(listOf("trilha", t.id, t.nome, t.mudo, t.volume, t.grupo).joinToString("\t") { cod(it.toString()) })
+        }
+        p.grupos.forEach { g ->
+            appendLine(listOf("grupo", g.id, g.nome, g.mudo, g.volume, g.expandido).joinToString("\t") { cod(it.toString()) })
+        }
+        if (p.trilhaDeVideo != TrilhaDeVideo()) {
+            val v = p.trilhaDeVideo
+            appendLine(listOf("video", v.visivel, v.mudo, v.volume).joinToString("\t") { cod(it.toString()) })
         }
     }
 
@@ -194,6 +208,11 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         var proporcao = ProporcaoDoVideoDoEstudio.ORIGINAL
         val clipes = mutableListOf<ClipeDoProjetoDeVideo>()
         val audios = mutableListOf<AudioDoProjetoDeVideo>()
+        val trilhas = mutableListOf<TrilhaDeAudio>()
+        val grupos = mutableListOf<GrupoDeTrilhas>()
+        var video = TrilhaDeVideo()
+        // Projeto de antes das trilhas: o campo 11 era um número de faixa.
+        val dicasAntigas = mutableListOf<Int>()
         linhas.drop(1).forEach { linha ->
             val campos = linha.split('\t').map { dec(it) }
             when (campos.firstOrNull()) {
@@ -232,15 +251,28 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                             velocidade = campos[8].toFloat(),
                             volume = campos[9].toFloat(),
                             idDoClipe = campos[10],
-                            faixa = campos.getOrNull(11)?.toIntOrNull() ?: -1,
+                            trilha = campos.getOrNull(11)?.takeIf { it.toIntOrNull() == null }.orEmpty(),
                             // Projeto de antes do vínculo: o áudio separado de um clipe fica vinculado a ele.
                             clipeVinculado = campos.getOrNull(12) ?: campos[10],
                         )
-                    }.getOrNull()?.let { audios += it }
+                    }.getOrNull()?.let {
+                        audios += it
+                        dicasAntigas += campos.getOrNull(11)?.toIntOrNull() ?: -1
+                    }
                 }
+                "trilha" -> runCatching {
+                    trilhas += TrilhaDeAudio(campos[1], campos[2], campos[3].toBoolean(), campos[4].toFloat(), campos.getOrNull(5).orEmpty())
+                }
+                "grupo" -> runCatching {
+                    grupos += GrupoDeTrilhas(campos[1], campos[2], campos[3].toBoolean(), campos[4].toFloat(), campos[5].toBoolean())
+                }
+                "video" -> runCatching { video = TrilhaDeVideo(campos[1].toBoolean(), campos[2].toBoolean(), campos[3].toFloat()) }
             }
         }
-        return ProjetoDeVideoDoEstudio(clipes, proporcao, audios)
+        val p = ProjetoDeVideoDoEstudio(clipes, proporcao, audios, trilhas, grupos, video)
+        val antigo = trilhas.isEmpty() && audios.isNotEmpty() && audios.all { it.trilha.isEmpty() } &&
+            linhas.any { it.startsWith("audio\t") && it.split('\t').getOrNull(11)?.toIntOrNull() != null }
+        return if (antigo) TrilhasDoProjetoDeVideoDoEstudio.migrarDasFaixasAntigas(p, dicasAntigas) else p
     }
 
     private fun cod(s: String) = URLEncoder.encode(s, "UTF-8")
