@@ -4,7 +4,7 @@ import kotlin.math.abs
 
 /**
  * Posicionamento magnético da linha do tempo do editor de vídeo: ao arrastar ou aparar, a borda que
- * passa perto de um ponto importante (começo, emendas dos clipes, bordas dos outros blocos de áudio,
+ * passa perto de um ponto importante (começo, bordas dos clipes, bordas dos outros blocos de áudio,
  * agulha) gruda nele.
  */
 object ImaDaLinhaDoTempoDoEstudio {
@@ -12,22 +12,20 @@ object ImaDaLinhaDoTempoDoEstudio {
     data class Encaixe(val valor: Long, val guiaMs: Long?)
 
     /**
-     * Pontos que atraem: o zero, as emendas dos clipes (até antes do clipe [ateOClipe], quando os de
-     * depois andam junto com quem está sendo aparado), as bordas dos blocos de áudio (menos o [semOAudio])
-     * e a agulha, se dada.
+     * Pontos que atraem: o zero, as bordas dos clipes de vídeo (menos os de [semOsClipes], que andam junto
+     * com quem está sendo mexido), as bordas dos blocos de áudio (menos o [semOAudio]) e a agulha, se dada.
      */
     fun pontos(
         p: ProjetoDeVideoDoEstudio,
         semOAudio: Int? = null,
-        ateOClipe: Int? = null,
         agulhaMs: Long? = null,
+        semOsClipes: Set<String> = emptySet(),
     ): List<Long> {
         val pontos = mutableSetOf(0L)
-        var inicio = 0L
-        p.clipes.forEachIndexed { i, c ->
-            if (ateOClipe != null && i >= ateOClipe) return@forEachIndexed
-            inicio += c.duracaoNaLinhaMs
-            pontos += inicio
+        p.clipes.forEach { c ->
+            if (c.id in semOsClipes) return@forEach
+            pontos += c.posicaoMs
+            pontos += c.fimNaLinhaMs
         }
         p.audios.forEachIndexed { i, a ->
             if (i == semOAudio) return@forEachIndexed

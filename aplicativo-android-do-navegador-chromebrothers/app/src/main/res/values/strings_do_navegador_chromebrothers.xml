@@ -288,9 +288,32 @@
     <string name="estudio_renomear_trilha">Renomear trilha</string>
     <string name="estudio_renomear_grupo">Renomear grupo</string>
     <string name="estudio_renomear">Renomear</string>
-    <string name="estudio_video_da_trilha">Vídeo</string>
     <string name="estudio_volume_da_trilha">Volume · %1$s</string>
     <string name="estudio_grupo_da_separacao">Áudio separado</string>
+    <string name="estudio_arraste_para_esta_trilha">Arraste um clipe para cá</string>
+    <string name="estudio_solte_para_trilha_de_video_nova">＋ Solte para criar uma trilha de vídeo nova</string>
+    <string name="estudio_vai_para_trilha_nova_acima">Esse trecho já tem vídeo: vai para uma trilha nova acima</string>
+    <string name="estudio_foi_para_trilha_nova_acima">Esse trecho já tinha vídeo: o clipe foi para uma trilha nova acima</string>
+    <string name="estudio_trilha_de_video_nova_acima">Nova trilha de vídeo acima</string>
+    <string name="estudio_trilha_nova">Trilha nova</string>
+    <string name="estudio_trilha_de_audio">Trilha de áudio</string>
+    <string name="estudio_trilha_de_video_por_cima">Trilha de vídeo (no topo)</string>
+    <string name="estudio_por_video_aqui_na_agulha">Pôr um vídeo aqui (na agulha)</string>
+    <plurals name="estudio_excluir_trilha_de_video_mensagem">
+        <item quantity="one">O clipe dela também sai do projeto (dá para desfazer).</item>
+        <item quantity="other">Os %1$d clipes dela também saem do projeto (dá para desfazer).</item>
+    </plurals>
+    <string name="estudio_solte_para_trilha_nova">＋ Solte para criar uma trilha nova</string>
+    <string name="estudio_nao_cabe_na_trilha">Essa trilha já tem som nesse trecho</string>
+    <string name="estudio_nova_trilha_abaixo">Nova trilha abaixo</string>
+    <string name="estudio_excluir_trilha">Excluir trilha</string>
+    <string name="estudio_excluir_grupo">Excluir grupo</string>
+    <string name="estudio_desfazer_grupo">Desagrupar</string>
+    <string name="estudio_excluir_trilha_titulo">Excluir “%1$s”?</string>
+    <plurals name="estudio_excluir_trilha_mensagem">
+        <item quantity="one">O bloco de áudio dela também sai do projeto (dá para desfazer).</item>
+        <item quantity="other">Os %1$d blocos de áudio dela também saem do projeto (dá para desfazer).</item>
+    </plurals>
     <string name="estudio_desvincular">Desvincular</string>
     <string name="estudio_vincular">Vincular ao vídeo</string>
     <string name="estudio_audio_vinculado_nao_move">Este áudio está vinculado ao vídeo. Toque em Desvincular para mover.</string>

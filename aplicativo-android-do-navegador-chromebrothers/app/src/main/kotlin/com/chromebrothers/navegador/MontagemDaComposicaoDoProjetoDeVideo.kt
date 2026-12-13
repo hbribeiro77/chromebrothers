@@ -8,11 +8,11 @@ import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Size
 import androidx.media3.common.audio.ChannelMixingAudioProcessor
 import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.Brightness
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -22,6 +22,8 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.chromebrothers.navegador.regras.ClipeDoProjetoDeVideo
+import com.chromebrothers.navegador.regras.TrilhasDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.PedacoDaFaixaDeAudio
@@ -34,59 +36,68 @@ import java.io.File
  */
 @UnstableApi
 object MontagemDaComposicaoDoProjetoDeVideo {
-    fun montar(projeto: ProjetoDeVideoDoEstudio): Composition? {
-        if (projeto.clipes.isEmpty()) return null
-        // Todos os clipes saem no mesmo quadro: a proporção escolhida (cortando) ou a do 1º clipe (com faixas).
-        val razao = EdicaoDoProjetoDeVideoDoEstudio.razaoDeSaida(projeto)
-        val apresentacao: Effect? = razao?.let {
-            Presentation.createForAspectRatio(
-                it,
-                if (projeto.proporcao.razao != null) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT,
-            )
-        }
-        // Trilha de vídeo: escondida sai preta; muda/volume valem para o som de todos os clipes.
-        val trilha = projeto.trilhaDeVideo
-        val efeitosDeImagem: List<Effect> = listOfNotNull(apresentacao, if (trilha.visivel) null else Brightness(-1f))
-        val processadoresDoSom = if (trilha.volume == 1f) emptyList() else listOf(volume(trilha.volume))
-        val itens = projeto.clipes.map { clipe ->
-            if (clipe.ehImagem) {
-                // Imagem parada: vira vídeo de [duracaoDoTrechoMs] a 30 qps.
-                val duracao = clipe.duracaoDoTrechoMs
-                val imagem = MediaItem.Builder()
-                    .setUri(Uri.parse(clipe.uri))
-                    .setMimeType(mimeDaImagem(clipe.uri))
-                    .setImageDurationMs(duracao)
-                    .build()
-                return@map EditedMediaItem.Builder(imagem)
-                    .setDurationUs(duracao * 1000)
-                    .setFrameRate(30)
-                    .setEffects(Effects(emptyList(), efeitosDeImagem))
-                    .build()
+    @Volatile private var telaPreta: Uri? = null
+
+    /** Gera (uma vez) a imagem preta dos vãos sem clipe em nenhuma trilha. */
+    fun preparar(context: Context) {
+        if (telaPreta != null) return
+        runCatching {
+            val arquivo = File(context.cacheDir, "estudio-tela-preta.png")
+            if (!arquivo.isFile) {
+                val bmp = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(android.graphics.Color.BLACK)
+                arquivo.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                bmp.recycle()
             }
-            val midia = MediaItem.Builder()
-                .setUri(Uri.parse(clipe.uri))
-                .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(clipe.inicioMs)
-                        .setEndPositionMs(clipe.fimMs)
-                        .build(),
-                )
-                .build()
-            EditedMediaItem.Builder(midia)
-                // A prévia (CompositionPlayer) exige a duração do arquivo inteiro, antes do recorte.
-                .setDurationUs(clipe.duracaoDaFonteMs * 1000)
-                .setRemoveAudio(clipe.semAudio || trilha.mudo)
-                .apply { if (clipe.velocidade != 1f) setSpeed(velocidadeFixa(clipe.velocidade)) }
-                .setEffects(Effects(processadoresDoSom, efeitosDeImagem))
-                .build()
+            telaPreta = Uri.fromFile(arquivo)
+        }
+    }
+
+    /** Tamanho de saída: o lado maior do 1º clipe (640–1920), na proporção de saída. */
+    private fun tamanhoDeSaida(projeto: ProjetoDeVideoDoEstudio): Size {
+        val c = projeto.clipes.minByOrNull { it.posicaoMs }
+        val l = c?.largura?.takeIf { it > 0 } ?: 1920
+        val a = c?.altura?.takeIf { it > 0 } ?: 1080
+        val razao = EdicaoDoProjetoDeVideoDoEstudio.razaoDeSaida(projeto) ?: (l.toFloat() / a)
+        val lado = maxOf(l, a).coerceIn(640, 1920).toFloat()
+        val (w, h) = if (razao >= 1f) lado to lado / razao else lado * razao to lado
+        return Size((w / 2).toInt() * 2, (h / 2).toInt() * 2)
+    }
+
+    /**
+     * O vídeo é uma sequência só: em cada trecho, o clipe da trilha visível mais alta (ver
+     * [TrilhasDeVideoDoEstudio.achatar]); preto onde não há nada. O som de cada trilha de vídeo vai numa
+     * sequência só de áudio, e o das trilhas de áudio também; o Media3 mistura tudo.
+     */
+    fun montar(projeto0: ProjetoDeVideoDoEstudio): Composition? {
+        val projeto = TrilhasDeVideoDoEstudio.organizar(projeto0)
+        if (projeto.clipes.isEmpty()) return null
+        val total = EdicaoDoProjetoDeVideoDoEstudio.duracaoTotalMs(projeto)
+        val tamanho = tamanhoDeSaida(projeto)
+        // Todos no mesmo quadro: a proporção escolhida (cortando) ou a do 1º clipe (com faixas).
+        val layout = if (projeto.proporcao.razao != null) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT
+        val quadro = listOf<Effect>(Presentation.createForWidthAndHeight(tamanho.width, tamanho.height, layout))
+        val itens = TrilhasDeVideoDoEstudio.achatar(projeto).map { s ->
+            s.clipe?.let { itemDeVideo(it, quadro) } ?: itemPreto(s.fimNaLinhaMs - s.inicioNaLinhaMs, quadro)
         }
         val sequencia = EditedMediaItemSequence.Builder(itens)
-            // Clipes sem áudio (ou com o áudio tirado) no meio de outros: o silêncio preenche.
+            // Só imagem: o som vem das sequências de áudio, mas a de vídeo precisa de uma faixa (silêncio).
             .experimentalSetForceAudioTrack(true)
             .build()
-        // Faixa de áudio: uma sequência só de áudio por faixa, com silêncio entre os blocos; o Media3 mistura.
+        val sons = TrilhasDeVideoDoEstudio.sons(projeto).map { (t, pedacos) ->
+            val processadores = if (t.volume == 1f) emptyList() else listOf(volume(t.volume))
+            val s = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+            pedacos.forEach { pd ->
+                when (pd) {
+                    is TrilhasDeVideoDoEstudio.PedacoDeSom.Silencio -> s.addGap(pd.duracaoMs * 1000)
+                    is TrilhasDeVideoDoEstudio.PedacoDeSom.Trecho -> s.addItem(itemSoDeSom(pd.clipe, processadores))
+                }
+            }
+            s.build()
+        }
+        // Trilhas de áudio: uma sequência só de áudio por faixa, com silêncio entre os blocos.
         val faixasDeAudio = EdicaoDosAudiosDoProjetoDeVideo
-            .pedacosDasFaixas(projeto, EdicaoDoProjetoDeVideoDoEstudio.duracaoTotalMs(projeto))
+            .pedacosDasFaixas(projeto, total)
             .map { pedacos ->
                 val faixa = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                 pedacos.forEach { pedaco ->
@@ -97,7 +108,69 @@ object MontagemDaComposicaoDoProjetoDeVideo {
                 }
                 faixa.build()
             }
-        return Composition.Builder(listOf(sequencia) + faixasDeAudio).build()
+        return Composition.Builder(listOf(sequencia) + sons + faixasDeAudio).build()
+    }
+
+    private fun itemPreto(duracaoMs: Long, efeitos: List<Effect>): EditedMediaItem {
+        val uri = telaPreta ?: throw IllegalStateException("tela preta não preparada")
+        val imagem = MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.IMAGE_PNG).setImageDurationMs(duracaoMs).build()
+        return EditedMediaItem.Builder(imagem)
+            .setDurationUs(duracaoMs * 1000)
+            .setFrameRate(30)
+            .setEffects(Effects(emptyList(), efeitos))
+            .build()
+    }
+
+    /** Só a imagem do clipe (o som dele vai na sequência de áudio da trilha). */
+    private fun itemDeVideo(clipe: ClipeDoProjetoDeVideo, efeitos: List<Effect>): EditedMediaItem {
+        if (clipe.ehImagem) {
+            // Imagem parada: vira vídeo de [duracaoDoTrechoMs] a 30 qps.
+            val duracao = clipe.duracaoDoTrechoMs
+            val imagem = MediaItem.Builder()
+                .setUri(Uri.parse(clipe.uri))
+                .setMimeType(mimeDaImagem(clipe.uri))
+                .setImageDurationMs(duracao)
+                .build()
+            return EditedMediaItem.Builder(imagem)
+                .setDurationUs(duracao * 1000)
+                .setFrameRate(30)
+                .setEffects(Effects(emptyList(), efeitos))
+                .build()
+        }
+        val midia = MediaItem.Builder()
+            .setUri(Uri.parse(clipe.uri))
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(clipe.inicioMs)
+                    .setEndPositionMs(clipe.fimMs)
+                    .build(),
+            )
+            .build()
+        return EditedMediaItem.Builder(midia)
+            // A prévia (CompositionPlayer) exige a duração do arquivo inteiro, antes do recorte.
+            .setDurationUs(clipe.duracaoDaFonteMs * 1000)
+            .setRemoveAudio(true)
+            .apply { if (clipe.velocidade != 1f) setSpeed(velocidadeFixa(clipe.velocidade)) }
+            .setEffects(Effects(emptyList(), efeitos))
+            .build()
+    }
+
+    private fun itemSoDeSom(c: ClipeDoProjetoDeVideo, processadores: List<androidx.media3.common.audio.AudioProcessor>): EditedMediaItem {
+        val midia = MediaItem.Builder()
+            .setUri(Uri.parse(c.uri))
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(c.inicioMs)
+                    .setEndPositionMs(c.fimMs)
+                    .build(),
+            )
+            .build()
+        return EditedMediaItem.Builder(midia)
+            .setDurationUs(c.duracaoDaFonteMs * 1000)
+            .setRemoveVideo(true)
+            .apply { if (c.velocidade != 1f) setSpeed(velocidadeFixa(c.velocidade)) }
+            .setEffects(Effects(processadores, emptyList()))
+            .build()
     }
 
     private fun itemDeAudio(pedaco: PedacoDaFaixaDeAudio.Trecho): EditedMediaItem {
@@ -153,6 +226,7 @@ class ExportacaoDoProjetoDeVideoDoEstudio(private val context: Context) {
         aoProgresso: (Int) -> Unit,
         aoTerminar: (Result<File>) -> Unit,
     ) {
+        MontagemDaComposicaoDoProjetoDeVideo.preparar(context)
         val composicao = MontagemDaComposicaoDoProjetoDeVideo.montar(projeto)
         if (composicao == null) {
             aoTerminar(Result.failure(IllegalStateException("projeto vazio")))

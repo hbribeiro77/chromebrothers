@@ -35,6 +35,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import com.chromebrothers.navegador.regras.AudioDoProjetoDeVideo
 import com.chromebrothers.navegador.LinhaDoTempoDoEditorDeVideo.AcaoDoCabecalho
 import com.chromebrothers.navegador.regras.ClipeDoProjetoDeVideo
+import com.chromebrothers.navegador.regras.TrilhasDeVideoDoEstudio as V
 import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.MovimentoDaMidiaGeradaParaAGaleria
@@ -118,6 +119,7 @@ class EditorDeVideoDoEstudio(
     private var botaoJuntarAudio: View? = null
 
     init {
+        MontagemDaComposicaoDoProjetoDeVideo.preparar(activity)
         montar()
         linha.ouvinte = object : LinhaDoTempoDoEditorDeVideo.Ouvinte {
             override fun aoComecarANavegar() {
@@ -135,9 +137,10 @@ class EditorDeVideoDoEstudio(
             override fun aoSelecionar(indice: Int?) = atualizarFerramentas()
 
             override fun aoAparar(indice: Int, inicioMs: Long?, fimMs: Long?): ProjetoDeVideoDoEstudio {
-                if (aparandoDesde == null) aparandoDesde = projeto
+                // Sempre a partir do começo do gesto: quem saiu da frente volta se o clipe encolher de novo.
+                val base = aparandoDesde ?: projeto.also { aparandoDesde = it }
                 // Os áudios vinculados andam junto já durante o gesto.
-                projeto = EA.acompanharClipes(projeto, E.aparar(projeto, indice, inicioMs, fimMs))
+                projeto = EA.acompanharClipes(base, E.aparar(base, indice, inicioMs, fimMs, linha.ima))
                 atualizarTempo()
                 return projeto
             }
@@ -165,6 +168,26 @@ class EditorDeVideoDoEstudio(
                 if (aparandoDesde == null) aparandoDesde = projeto
                 projeto = EA.mover(projeto, indice, posicaoMs)
                 return projeto
+            }
+
+            override fun aoMoverAudioParaTrilha(indice: Int, trilha: String?): ProjetoDeVideoDoEstudio? {
+                if (aparandoDesde == null) aparandoDesde = projeto
+                val movido = T.moverParaTrilha(projeto, indice, trilha)
+                if (movido == null) {
+                    Toast.makeText(activity, R.string.estudio_nao_cabe_na_trilha, Toast.LENGTH_SHORT).show()
+                    return null
+                }
+                projeto = movido
+                return projeto
+            }
+
+            override fun aoMoverClipe(indice: Int, posicaoMs: Long, trilha: String?) {
+                val clipe = projeto.clipes.getOrNull(indice) ?: return
+                val novo = E.moverClipe(projeto, indice, posicaoMs, trilha)
+                if (trilha != null && novo.clipes.getOrNull(indice)?.trilha != trilha) {
+                    Toast.makeText(activity, R.string.estudio_foi_para_trilha_nova_acima, Toast.LENGTH_SHORT).show()
+                }
+                aplicar(novo, selecionar = novo.clipes.indexOfFirst { it.id == clipe.id }.takeIf { it >= 0 }, audio = null)
             }
 
             override fun aoApararAudio(indice: Int, inicioMs: Long?, fimMs: Long?): ProjetoDeVideoDoEstudio {
@@ -424,7 +447,7 @@ class EditorDeVideoDoEstudio(
         audio: Int? = linha.audioSelecionado,
     ) {
         // Mexeu nos clipes: os áudios vinculados acompanham a imagem do clipe deles. Cada bloco numa trilha.
-        val novo = T.organizar(EA.acompanharClipes(projeto, mudanca))
+        val novo = V.organizar(T.organizar(EA.acompanharClipes(projeto, mudanca)))
         if (novo == projeto) return
         desfazer.addLast(projeto)
         while (desfazer.size > 60) desfazer.removeFirst()
@@ -433,7 +456,7 @@ class EditorDeVideoDoEstudio(
     }
 
     private fun trocarProjeto(novoSemOrdem: ProjetoDeVideoDoEstudio, posicaoMs: Long, selecionar: Int?, audio: Int? = null) {
-        val novo = T.organizar(novoSemOrdem)
+        val novo = V.organizar(T.organizar(novoSemOrdem))
         projeto = novo
         linha.projeto = novo
         linha.audioSelecionado = audio?.takeIf { it in novo.audios.indices && selecionar == null }
@@ -462,10 +485,18 @@ class EditorDeVideoDoEstudio(
             criarPlayer()
         }
         val p = player ?: return
-        val composicao = MontagemDaComposicaoDoProjetoDeVideo.montar(projeto)
+        // Montagem que não vinga (combinação que o Media3 recusa) não derruba o app: a prévia fica parada.
+        val composicao = runCatching { MontagemDaComposicaoDoProjetoDeVideo.montar(projeto) }
+            .onFailure { android.util.Log.w("EstudioVideo", "montagem da prévia falhou", it) }
+            .getOrElse {
+                Toast.makeText(activity, R.string.estudio_previa_falhou, Toast.LENGTH_LONG).show()
+                return
+            }
         textoVazio.visibility = if (composicao == null) View.VISIBLE else View.GONE
         superficie.visibility = if (composicao == null) View.INVISIBLE else View.VISIBLE
-        moldura.setAspectRatio(E.razaoDeSaida(projeto) ?: (16f / 9f))
+        val razao = E.razaoDeSaida(projeto) ?: (16f / 9f)
+        moldura.setAspectRatio(razao)
+        fixarTamanhoDaSuperficie(razao)
         if (composicao == null) {
             p.pause()
             return
@@ -475,6 +506,24 @@ class EditorDeVideoDoEstudio(
         p.prepare()
         if (tocava) p.play()
     }
+
+    /**
+     * O buffer da prévia tem tamanho fixo (lado maior 1920, na proporção do vídeo): quando a linha do tempo
+     * cresce ou encolhe, a tela só escala a imagem. Sem isso, pausado, o quadro antigo ficava congelado no
+     * tamanho velho (esticado ou fora do lugar) até tocar de novo.
+     */
+    private fun fixarTamanhoDaSuperficie(razao: Float) {
+        val (l, a) = if (razao >= 1f) 1920 to (1920 / razao) else (1920 * razao) to 1920
+        val largura = ((l.toFloat() / 2).toInt() * 2).coerceAtLeast(2)
+        val altura = ((a.toFloat() / 2).toInt() * 2).coerceAtLeast(2)
+        if (tamanhoFixo == largura to altura && superficieFixada === superficie) return
+        tamanhoFixo = largura to altura
+        superficieFixada = superficie
+        superficie.holder.setFixedSize(largura, altura)
+    }
+
+    private var tamanhoFixo = 0 to 0
+    private var superficieFixada: SurfaceView? = null
 
     /** Clipe em que as ferramentas agem: o selecionado ou o que está sob a agulha. */
     private fun alvo(): Int? = linha.selecionado ?: E.localizar(projeto, linha.posicaoMs)?.indice
@@ -497,7 +546,7 @@ class EditorDeVideoDoEstudio(
                 gravacaoDosProjetos.apagar(id)
                 return@execute
             }
-            val capa = retrato.clipes.first().let {
+            val capa = retrato.clipes.minBy { it.posicaoMs }.let {
                 if (it.ehImagem) decodificarReduzida(File(Uri.parse(it.uri).path.orEmpty()), 480) else quadro(it.uri, it.inicioMs, 480)
             }
             gravacaoDosProjetos.guardar(id, retrato, capa)
@@ -508,13 +557,13 @@ class EditorDeVideoDoEstudio(
     // ---- ferramentas ----
 
     private fun dividir() {
-        val novo = E.dividir(projeto, linha.posicaoMs, novoIdDeClipe())
+        val id = novoIdDeClipe()
+        val novo = E.dividir(projeto, linha.posicaoMs, id, linha.selecionado)
         if (novo == null) {
             Toast.makeText(activity, R.string.estudio_dividir_fora, Toast.LENGTH_SHORT).show()
             return
         }
-        val indice = E.localizar(projeto, linha.posicaoMs)?.indice
-        aplicar(novo, selecionar = indice?.plus(1))
+        aplicar(novo, selecionar = novo.clipes.indexOfFirst { it.id == id }.takeIf { it >= 0 })
     }
 
     private fun escolherVelocidade(ancora: View) {
@@ -530,7 +579,7 @@ class EditorDeVideoDoEstudio(
             item.isChecked = projeto.clipes[i].velocidade == v
             item.setOnMenuItemClickListener {
                 val inicio = E.inicioNaLinhaMs(projeto, i)
-                aplicar(E.definirVelocidade(projeto, i, v), posicaoMs = inicio, selecionar = i)
+                aplicar(E.definirVelocidade(projeto, i, v, linha.ima), posicaoMs = inicio, selecionar = i)
                 true
             }
         }
@@ -564,8 +613,15 @@ class EditorDeVideoDoEstudio(
         val trecho: Pair<Long, Long>? = null,
     )
 
-    /** [adicionarClipe] com este índice: no fim do projeto como ele estiver na hora de inserir. */
-    private val NO_FIM = Int.MAX_VALUE
+    /**
+     * Onde um clipe novo entra, resolvido na hora de inserir. [trilha] null: a do clipe selecionado (logo
+     * depois dele) ou a de baixo, no fim. [ms] null: no fim da trilha. [noFim]: no fim da trilha de baixo.
+     * [lote]: vários escolhidos de uma vez entram um depois do outro.
+     */
+    private data class Lugar(val trilha: String? = null, val ms: Long? = null, val noFim: Boolean = false, val lote: Int? = null)
+
+    private var proximoLote = 0
+    private val ultimoDoLote = mutableMapOf<Int, String>()
 
     private fun candidatos(): List<Candidato> {
         val gravacao = GravacaoDaBibliotecaDeVideosNoArmazenamentoDoAplicativo(activity)
@@ -598,7 +654,8 @@ class EditorDeVideoDoEstudio(
         }.distinctBy { it.uri }
     }
 
-    private fun escolherClipe() {
+    /** [naTrilha]: o escolhido vai para essa trilha de vídeo, na agulha. */
+    private fun escolherClipe(naTrilha: String? = null) {
         val dialogo = Dialog(activity)
         val lista = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
@@ -615,6 +672,7 @@ class EditorDeVideoDoEstudio(
         lista.addView(
             botaoDeTexto(activity.getString(R.string.estudio_da_galeria_do_aparelho), destaque = true) {
                 dialogo.dismiss()
+                galeriaLugar = naTrilha?.let { Lugar(it, E.posicaoParaSoltar(projeto, it, linha.posicaoMs)) }
                 escolherDaGaleriaDoAparelho()
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
@@ -658,7 +716,7 @@ class EditorDeVideoDoEstudio(
                 setBackgroundResource(toque.resourceId)
                 setOnClickListener {
                     dialogo.dismiss()
-                    adicionarClipe(c)
+                    adicionarClipe(c, naTrilha?.let { Lugar(it, E.posicaoParaSoltar(projeto, it, linha.posicaoMs)) } ?: Lugar())
                 }
             }
             val imagem = ImageView(activity).apply {
@@ -705,9 +763,12 @@ class EditorDeVideoDoEstudio(
         dialogo.show()
     }
 
-    private fun adicionarClipe(c: Candidato, indice: Int? = null) {
+    /** A galeria do aparelho foi aberta para pôr o escolhido neste lugar (null: o de sempre). */
+    private var galeriaLugar: Lugar? = null
+
+    private fun adicionarClipe(c: Candidato, lugar: Lugar = Lugar()) {
         if (c.ehImagem) {
-            adicionarImagem(c, indice)
+            adicionarImagem(c, lugar)
             return
         }
         trabalho.execute {
@@ -743,12 +804,12 @@ class EditorDeVideoDoEstudio(
                     largura = info.second,
                     altura = info.third,
                 )
-                inserirClipe(clipe, indice)
+                inserirClipe(clipe, lugar)
             }
         }
     }
 
-    private fun adicionarImagem(c: Candidato, indice: Int?) {
+    private fun adicionarImagem(c: Candidato, lugar: Lugar) {
         trabalho.execute {
             val caminho = Uri.parse(c.uri).path.orEmpty()
             val limites = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -759,17 +820,26 @@ class EditorDeVideoDoEstudio(
                     Toast.makeText(activity, R.string.estudio_clipe_ilegivel, Toast.LENGTH_LONG).show()
                     return@post
                 }
-                inserirClipe(E.clipeDeImagem(novoIdDeClipe(), c.uri, c.titulo, limites.outWidth, limites.outHeight), indice)
+                val clipe = E.clipeDeImagem(novoIdDeClipe(), c.uri, c.titulo, limites.outWidth, limites.outHeight)
+                inserirClipe(clipe, lugar)
             }
         }
     }
 
-    /** Sem [indice]: depois do clipe alvo (ou no fim). */
-    private fun inserirClipe(clipe: ClipeDoProjetoDeVideo, indice: Int?) {
-        val lugar = indice?.takeIf { it != NO_FIM } ?: if (indice == NO_FIM) projeto.clipes.size else alvo()?.plus(1) ?: projeto.clipes.size
-        val novo = E.inserir(projeto, clipe, lugar)
-        val i = lugar.coerceIn(0, novo.clipes.lastIndex)
-        aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i), selecionar = i)
+    private fun inserirClipe(clipe: ClipeDoProjetoDeVideo, lugar: Lugar) {
+        val anterior = lugar.lote?.let { ultimoDoLote[it] }?.let { id -> projeto.clipes.firstOrNull { it.id == id } }
+        val selecionado = linha.selecionado?.let { projeto.clipes.getOrNull(it) }
+        val (trilha, ms) = when {
+            anterior != null -> anterior.trilha to anterior.fimNaLinhaMs
+            lugar.noFim -> V.daBase(projeto).let { it to E.fimDaTrilha(projeto, it) }
+            lugar.trilha != null -> lugar.trilha to (lugar.ms ?: E.fimDaTrilha(projeto, lugar.trilha))
+            selecionado != null -> selecionado.trilha to selecionado.fimNaLinhaMs
+            else -> V.daBase(projeto).let { it to E.fimDaTrilha(projeto, it) }
+        }
+        lugar.lote?.let { ultimoDoLote[it] = clipe.id }
+        val novo = E.inserir(projeto, clipe, trilha, ms)
+        val i = novo.clipes.indexOfFirst { it.id == clipe.id }.takeIf { it >= 0 }
+        aplicar(novo, posicaoMs = i?.let { E.inicioNaLinhaMs(novo, it) } ?: linha.posicaoMs, selecionar = i)
     }
 
     // ---- soltar vindo da gaveta (arrasto fantasma) ----
@@ -782,17 +852,23 @@ class EditorDeVideoDoEstudio(
         return xNaTela >= loc[0] && xNaTela <= loc[0] + vista.width && yNaTela >= loc[1] && yNaTela <= loc[1] + vista.height
     }
 
-    /** Onde o clipe entraria se soltasse aqui: na linha do tempo, pelo ponto; fora dela, depois do alvo. */
-    private fun indiceParaSoltar(xNaTela: Float, yNaTela: Float): Int {
-        val ms = linha.msNoPontoDaTela(xNaTela, yNaTela)
-        return if (ms != null) E.indiceDeInsercao(projeto, ms) else (alvo()?.plus(1) ?: projeto.clipes.size)
+    /** Onde o clipe entraria se soltasse aqui: numa trilha de vídeo, pelo ponto; fora delas, o de sempre. */
+    private fun lugarParaSoltar(xNaTela: Float, yNaTela: Float): Lugar {
+        val (trilha, ms) = linha.lugarDeVideoNoPontoDaTela(xNaTela, yNaTela) ?: return Lugar()
+        return Lugar(trilha, E.posicaoParaSoltar(projeto, trilha, ms))
     }
 
     fun indicarSoltura(xNaTela: Float, yNaTela: Float) {
         val aceita = aceitaSoltarEm(xNaTela, yNaTela)
         val naFaixaDeAudio = if (aceita) linha.msNaFaixaDeAudio(xNaTela, yNaTela) else null
         linha.marcaDeAudioMs = naFaixaDeAudio
-        linha.marcaDeInsercao = if (aceita && naFaixaDeAudio == null) indiceParaSoltar(xNaTela, yNaTela) else null
+        linha.marcaDeInsercao = if (aceita && naFaixaDeAudio == null) {
+            lugarParaSoltar(xNaTela, yNaTela).let { l ->
+                l.trilha?.let { linha.linhaDaTrilhaDeVideo(it) to (l.ms ?: 0L) }
+            }
+        } else {
+            null
+        }
     }
 
     fun limparIndicacaoDeSoltura() {
@@ -815,17 +891,17 @@ class EditorDeVideoDoEstudio(
             adicionarAudio(uri, titulo, naFaixaDeAudio)
             return true
         }
-        val indice = indiceParaSoltar(xNaTela, yNaTela)
+        val lugar = lugarParaSoltar(xNaTela, yNaTela)
         limparIndicacaoDeSoltura()
-        adicionarClipe(Candidato(uri, titulo, null, ehImagem), indice)
+        adicionarClipe(Candidato(uri, titulo, null, ehImagem), lugar)
         return true
     }
 
     /** "Enviar para o editor de vídeo": o vídeo entra no fim do projeto. */
     fun adicionarVideoNoFim(uri: String, titulo: String, trecho: Pair<Long, Long>? = null) {
         if (!estaAberto() || uri.isBlank()) return
-        // Índice resolvido na hora de inserir: vários envios seguidos entram na ordem em que chegaram.
-        adicionarClipe(Candidato(uri, titulo, null, trecho = trecho), NO_FIM)
+        // Lugar resolvido na hora de inserir: vários envios seguidos entram na ordem em que chegaram.
+        adicionarClipe(Candidato(uri, titulo, null, trecho = trecho), Lugar(noFim = true))
     }
 
     // ---- exportar ----
@@ -1012,7 +1088,7 @@ class EditorDeVideoDoEstudio(
         }
         val audio = linha.audioSelecionado
         fileiraDosClipes?.visibility = if (audio == null) View.VISIBLE else View.GONE
-        fileiraDoAudio?.visibility = if (audio == null) View.GONE else View.VISIBLE
+        fileiraDoAudio?.visibility = if (audio != null) View.VISIBLE else View.GONE
         botaoJuntarAudio?.visibility = if (audio != null && EA.podeJuntar(projeto, audio)) View.VISIBLE else View.GONE
         val vinculado = audio?.let { projeto.audios.getOrNull(it)?.vinculado } == true
         botaoVinculo?.text = activity.getString(if (vinculado) R.string.estudio_desvincular else R.string.estudio_vincular)
@@ -1097,25 +1173,25 @@ class EditorDeVideoDoEstudio(
         ferramenta(R.string.estudio_separar_audio) { separarAudio() }
         ferramenta(R.string.estudio_duplicar) {
             val i = alvo() ?: return@ferramenta
-            val novo = E.duplicar(projeto, i, novoIdDeClipe())
-            aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i + 1), selecionar = i + 1)
+            val id = novoIdDeClipe()
+            val novo = E.duplicar(projeto, i, id)
+            val j = novo.clipes.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+            aplicar(novo, posicaoMs = j?.let { E.inicioNaLinhaMs(novo, it) } ?: linha.posicaoMs, selecionar = j)
         }
         ferramenta(R.string.estudio_mover_para_tras) {
             val i = alvo() ?: return@ferramenta
-            if (i == 0) return@ferramenta
-            val novo = E.mover(projeto, i, i - 1)
-            aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i - 1), selecionar = i - 1)
+            val novo = E.trocarComVizinho(projeto, i, -1) ?: return@ferramenta
+            aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i), selecionar = i)
         }
         ferramenta(R.string.estudio_mover_para_frente) {
             val i = alvo() ?: return@ferramenta
-            if (i >= projeto.clipes.lastIndex) return@ferramenta
-            val novo = E.mover(projeto, i, i + 1)
-            aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i + 1), selecionar = i + 1)
+            val novo = E.trocarComVizinho(projeto, i, +1) ?: return@ferramenta
+            aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i), selecionar = i)
         }
         ferramenta(R.string.estudio_excluir_clipe) {
             val i = alvo() ?: return@ferramenta
-            val novo = E.remover(projeto, i)
-            aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i), selecionar = null)
+            val inicio = E.inicioNaLinhaMs(projeto, i)
+            aplicar(E.remover(projeto, i, linha.ima), posicaoMs = inicio, selecionar = null)
         }
         val rolagemDosClipes = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
@@ -1385,20 +1461,23 @@ class EditorDeVideoDoEstudio(
 
     private fun tocarNoCabecalho(alvo: LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho, acao: LinhaDoTempoDoEditorDeVideo.AcaoDoCabecalho) {
         when (alvo) {
-            LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Video -> when (acao) {
-                AcaoDoCabecalho.VISIVEL -> aplicar(T.alternarVideoVisivel(projeto))
-                AcaoDoCabecalho.MUDO -> aplicar(T.alternarVideoMudo(projeto))
-                AcaoDoCabecalho.VOLUME -> escolherVolumeDaTrilha(activity.getString(R.string.estudio_video_da_trilha), projeto.trilhaDeVideo.volume) {
-                    aplicar(T.definirVolumeDoVideo(projeto, it))
+            is LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Video -> {
+                val t = V.trilha(projeto, alvo.id) ?: return
+                when (acao) {
+                    AcaoDoCabecalho.VISIVEL -> aplicar(V.alternarVisivel(projeto, t.id))
+                    AcaoDoCabecalho.MUDO -> aplicar(V.alternarMudo(projeto, t.id))
+                    AcaoDoCabecalho.VOLUME -> escolherVolumeDaTrilha(t.nome, t.volume) { aplicar(V.definirVolume(projeto, t.id, it)) }
+                    AcaoDoCabecalho.NOME -> menuDaTrilhaDeVideo(t.id)
+                    else -> Unit
                 }
-                else -> Unit
             }
+            LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Coluna -> if (acao == AcaoDoCabecalho.NOVA) escolherTrilhaNova()
             is LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Trilha -> {
                 val t = T.trilha(projeto, alvo.id) ?: return
                 when (acao) {
                     AcaoDoCabecalho.MUDO -> aplicar(T.alternarMudoDaTrilha(projeto, t.id))
                     AcaoDoCabecalho.VOLUME -> escolherVolumeDaTrilha(t.nome, t.volume) { aplicar(T.definirVolumeDaTrilha(projeto, t.id, it)) }
-                    AcaoDoCabecalho.NOME -> renomear(R.string.estudio_renomear_trilha, t.nome) { aplicar(T.renomearTrilha(projeto, t.id, it)) }
+                    AcaoDoCabecalho.NOME -> menuDaTrilha(t.id)
                     else -> Unit
                 }
             }
@@ -1408,15 +1487,105 @@ class EditorDeVideoDoEstudio(
                     AcaoDoCabecalho.EXPANDIR -> aplicar(T.alternarGrupoExpandido(projeto, g.id), audio = null)
                     AcaoDoCabecalho.MUDO -> aplicar(T.alternarMudoDoGrupo(projeto, g.id))
                     AcaoDoCabecalho.VOLUME -> escolherVolumeDaTrilha(g.nome, g.volume) { aplicar(T.definirVolumeDoGrupo(projeto, g.id, it)) }
-                    AcaoDoCabecalho.NOME -> renomear(R.string.estudio_renomear_grupo, g.nome) { aplicar(T.renomearGrupo(projeto, g.id, it)) }
+                    AcaoDoCabecalho.NOME -> menuDoGrupo(g.id)
                     else -> Unit
                 }
             }
         }
     }
 
+    /** "+" da coluna: trilha de áudio ou de vídeo (por cima; já abre a escolha do que pôr nela, na agulha). */
+    private fun escolherTrilhaNova() {
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_trilha_nova))
+        modal.opcao(activity.getString(R.string.estudio_trilha_de_audio)) { aplicar(T.criarTrilha(projeto).first, audio = null) }
+        modal.opcao(activity.getString(R.string.estudio_trilha_de_video_por_cima)) {
+            // Trilha vazia no topo: o clipe vem arrastado de outra (ou pelo toque longo no nome).
+            aplicar(V.criarTrilha(projeto).first, audio = null)
+        }
+        modal.botao(activity.getString(R.string.estudio_cancelar))
+        modal.mostrar()
+    }
+
+    /** Toque longo no nome de uma trilha de vídeo. */
+    private fun menuDaTrilhaDeVideo(id: String) {
+        val t = V.trilha(projeto, id) ?: return
+        val modal = ModalEscuroDoNavegador(activity, t.nome)
+        modal.opcao(activity.getString(R.string.estudio_por_video_aqui_na_agulha)) { escolherClipe(naTrilha = id) }
+        modal.opcao(activity.getString(R.string.estudio_renomear)) {
+            renomear(R.string.estudio_renomear_trilha, t.nome) { aplicar(V.renomear(projeto, id, it)) }
+        }
+        modal.opcao(activity.getString(R.string.estudio_trilha_de_video_nova_acima)) {
+            aplicar(V.criarTrilha(projeto, acimaDe = id).first, audio = null)
+        }
+        if (projeto.trilhasDeVideo.size > 1) {
+            modal.opcao(activity.getString(R.string.estudio_excluir_trilha)) {
+                val blocos = V.blocosNaTrilha(projeto, id)
+                if (blocos == 0) {
+                    aplicar(V.excluirTrilha(projeto, id))
+                } else {
+                    CaixaDeConfirmacaoDoNavegador.mostrar(
+                        activity,
+                        activity.getString(R.string.estudio_excluir_trilha_titulo, t.nome),
+                        activity.resources.getQuantityString(R.plurals.estudio_excluir_trilha_de_video_mensagem, blocos, blocos),
+                        activity.getString(R.string.estudio_excluir_clipe),
+                    ) {
+                        aplicar(V.excluirTrilha(projeto, id), selecionar = null)
+                    }
+                }
+            }
+        }
+        modal.botao(activity.getString(R.string.estudio_cancelar))
+        modal.mostrar()
+    }
+
+    /** Toque longo no nome de uma trilha: renomear, criar outra abaixo, excluir. */
+    private fun menuDaTrilha(id: String) {
+        val t = T.trilha(projeto, id) ?: return
+        val modal = ModalEscuroDoNavegador(activity, t.nome)
+        modal.opcao(activity.getString(R.string.estudio_renomear)) {
+            renomear(R.string.estudio_renomear_trilha, t.nome) { aplicar(T.renomearTrilha(projeto, id, it)) }
+        }
+        modal.opcao(activity.getString(R.string.estudio_nova_trilha_abaixo)) { aplicar(T.criarTrilha(projeto, depoisDe = id).first, audio = null) }
+        modal.opcao(activity.getString(R.string.estudio_excluir_trilha)) {
+            val blocos = T.blocosNaTrilha(projeto, id)
+            if (blocos == 0) {
+                aplicar(T.excluirTrilha(projeto, id), audio = null)
+            } else {
+                CaixaDeConfirmacaoDoNavegador.mostrar(
+                    activity,
+                    activity.getString(R.string.estudio_excluir_trilha_titulo, t.nome),
+                    activity.resources.getQuantityString(R.plurals.estudio_excluir_trilha_mensagem, blocos, blocos),
+                    activity.getString(R.string.estudio_excluir_clipe),
+                ) { aplicar(T.excluirTrilha(projeto, id), audio = null) }
+            }
+        }
+        modal.botao(activity.getString(R.string.estudio_cancelar))
+        modal.mostrar()
+    }
+
+    /** Toque longo no nome de um grupo: renomear, desagrupar, excluir. */
+    private fun menuDoGrupo(id: String) {
+        val g = T.grupo(projeto, id) ?: return
+        val modal = ModalEscuroDoNavegador(activity, g.nome)
+        modal.opcao(activity.getString(R.string.estudio_renomear)) {
+            renomear(R.string.estudio_renomear_grupo, g.nome) { aplicar(T.renomearGrupo(projeto, id, it)) }
+        }
+        modal.opcao(activity.getString(R.string.estudio_desfazer_grupo)) { aplicar(T.desfazerGrupo(projeto, id), audio = null) }
+        modal.opcao(activity.getString(R.string.estudio_excluir_grupo)) {
+            val blocos = T.blocosNoGrupo(projeto, id)
+            CaixaDeConfirmacaoDoNavegador.mostrar(
+                activity,
+                activity.getString(R.string.estudio_excluir_trilha_titulo, g.nome),
+                activity.resources.getQuantityString(R.plurals.estudio_excluir_trilha_mensagem, blocos, blocos),
+                activity.getString(R.string.estudio_excluir_clipe),
+            ) { aplicar(T.excluirGrupo(projeto, id), audio = null) }
+        }
+        modal.botao(activity.getString(R.string.estudio_cancelar))
+        modal.mostrar()
+    }
+
     private fun escolherVolumeDaTrilha(nome: String, atual: Float, aoEscolher: (Float) -> Unit) {
-        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_volume_da_trilha, nome), larguraDp = 420)
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_volume_da_trilha, nome))
         EA.VOLUMES.filter { it > 0f }.forEach { v ->
             modal.opcao("${(v * 100).toInt()}%", marcada = v == atual) { aoEscolher(v) }
         }
@@ -1642,7 +1811,9 @@ class EditorDeVideoDoEstudio(
      * permissão guardada, para o projeto abrir depois); imagem é copiada para a pasta do Estúdio.
      */
     private fun adicionarDaGaleria(uris: List<Uri>) {
-        val base = alvo()?.plus(1) ?: projeto.clipes.size
+        val lote = proximoLote++
+        val lugar = (galeriaLugar ?: Lugar()).copy(lote = lote)
+        galeriaLugar = null
         trabalho.execute {
             uris.forEachIndexed { i, uri ->
                 val tipo = runCatching { activity.contentResolver.getType(uri) }.getOrNull().orEmpty()
@@ -1655,7 +1826,7 @@ class EditorDeVideoDoEstudio(
                     runCatching {
                         activity.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
-                    adicionarClipe(Candidato(uri.toString(), nome, null), base + i)
+                    adicionarClipe(Candidato(uri.toString(), nome, null), lugar)
                 } else {
                     val copia = runCatching {
                         val pasta = File(activity.filesDir, "midia-do-estudio").apply { mkdirs() }
@@ -1669,7 +1840,7 @@ class EditorDeVideoDoEstudio(
                     if (copia == null) {
                         principal.post { Toast.makeText(activity, R.string.estudio_clipe_ilegivel, Toast.LENGTH_LONG).show() }
                     } else {
-                        adicionarClipe(Candidato(Uri.fromFile(copia).toString(), nome, null, ehImagem = true), base + i)
+                        adicionarClipe(Candidato(Uri.fromFile(copia).toString(), nome, null, ehImagem = true), lugar)
                     }
                 }
             }
@@ -1850,14 +2021,11 @@ class EditorDeVideoDoEstudio(
         val titulo = "Quadro ${LinhaDoTempoDoEditorDeVideo.tempo(msGlobal)}"
         val clipe = E.clipeDeImagem(novoIdDeClipe(), Uri.fromFile(arquivo).toString(), titulo, largura, altura)
         val pos = E.localizar(projeto, msGlobal) ?: return
-        val dividido = E.dividir(projeto, msGlobal, novoIdDeClipe())
-        val (base, indice) = if (dividido != null) {
-            dividido to pos.indice + 1
-        } else {
-            projeto to E.indiceDeInsercao(projeto, msGlobal)
-        }
-        val novo = E.inserir(base, clipe, indice)
-        aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, indice), selecionar = indice)
+        val trilha = projeto.clipes[pos.indice].trilha
+        val base = E.dividir(projeto, msGlobal, novoIdDeClipe(), pos.indice) ?: projeto
+        val novo = E.inserir(base, clipe, trilha, E.posicaoParaSoltar(base, trilha, msGlobal))
+        val i = novo.clipes.indexOfFirst { it.id == clipe.id }.takeIf { it >= 0 }
+        aplicar(novo, posicaoMs = i?.let { E.inicioNaLinhaMs(novo, it) } ?: linha.posicaoMs, selecionar = i)
     }
 
     // ---- toque longo na prévia: o quadro vira arraste fantasma ----

@@ -4,7 +4,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import kotlin.math.roundToLong
 
-/** Um trecho de um vídeo da biblioteca na linha do tempo do editor de vídeo do Estúdio. */
+/** Um trecho de um vídeo (ou imagem) da biblioteca numa trilha de vídeo do editor do Estúdio. */
 data class ClipeDoProjetoDeVideo(
     val id: String,
     val uri: String,
@@ -21,11 +21,16 @@ data class ClipeDoProjetoDeVideo(
     val altura: Int = 0,
     /** Imagem parada: dura o trecho [inicioMs, fimMs) (sem velocidade nem áudio). */
     val ehImagem: Boolean = false,
+    /** Onde começa na linha do tempo (ms do vídeo final). */
+    val posicaoMs: Long = 0,
+    /** [TrilhaDeVideo.id]; "" = a de baixo (ver [TrilhasDeVideoDoEstudio.organizar]). */
+    val trilha: String = "",
 ) {
     val duracaoDoTrechoMs get() = (fimMs - inicioMs).coerceAtLeast(0L)
 
     /** Quanto o clipe ocupa no vídeo final (a velocidade encurta ou alonga). */
     val duracaoNaLinhaMs get() = (duracaoDoTrechoMs / velocidade.toDouble()).roundToLong()
+    val fimNaLinhaMs get() = posicaoMs + duracaoNaLinhaMs
 }
 
 enum class ProporcaoDoVideoDoEstudio(val rotulo: String, val razao: Float?) {
@@ -37,6 +42,7 @@ enum class ProporcaoDoVideoDoEstudio(val rotulo: String, val razao: Float?) {
 }
 
 data class ProjetoDeVideoDoEstudio(
+    /** Todos os clipes de vídeo, de todas as trilhas (a ordem da lista não importa). */
     val clipes: List<ClipeDoProjetoDeVideo> = emptyList(),
     val proporcao: ProporcaoDoVideoDoEstudio = ProporcaoDoVideoDoEstudio.ORIGINAL,
     /** Faixa de áudio: blocos independentes dos clipes (ver [EdicaoDosAudiosDoProjetoDeVideo]). */
@@ -44,9 +50,16 @@ data class ProjetoDeVideoDoEstudio(
     /** Trilhas de áudio, de cima para baixo (ver [TrilhasDoProjetoDeVideoDoEstudio]). */
     val trilhasDeAudio: List<TrilhaDeAudio> = emptyList(),
     val grupos: List<GrupoDeTrilhas> = emptyList(),
-    val trilhaDeVideo: TrilhaDeVideo = TrilhaDeVideo(),
+    /** Trilhas de vídeo, de cima para baixo: a de cima cobre as de baixo (ver [TrilhasDeVideoDoEstudio]). */
+    val trilhasDeVideo: List<TrilhaDeVideo> = emptyList(),
 )
 
+/**
+ * Edição dos clipes de vídeo. Todas as trilhas são iguais e livres: cada clipe fica onde foi posto, com
+ * vão (preto) se sobrar espaço. Numa mesma trilha um clipe nunca passa por cima de outro: quem não cabe
+ * empurra os seguintes. Com o ímã ([ima]) ligado, excluir, encurtar ou mudar a velocidade também puxa
+ * os seguintes da trilha (os clipes ficam grudados, sem abrir vão).
+ */
 object EdicaoDoProjetoDeVideoDoEstudio {
     /** Nenhum clipe fica mais curto que isso (aparar e dividir respeitam). */
     const val DURACAO_MINIMA_MS = 200L
@@ -69,87 +82,171 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         ehImagem = true,
     )
 
-    /**
-     * Onde entra um clipe solto em [msGlobal] na linha do tempo: antes do clipe sob o ponto se caiu
-     * na metade da esquerda dele, depois se caiu na da direita; além do fim, no fim.
-     */
-    fun indiceDeInsercao(p: ProjetoDeVideoDoEstudio, msGlobal: Long): Int {
-        var inicio = 0L
-        p.clipes.forEachIndexed { i, c ->
-            val fim = inicio + c.duracaoNaLinhaMs
-            if (msGlobal < fim) return if (msGlobal - inicio < c.duracaoNaLinhaMs / 2) i else i + 1
-            inicio = fim
-        }
-        return p.clipes.size
-    }
-
-    fun inserir(p: ProjetoDeVideoDoEstudio, clipe: ClipeDoProjetoDeVideo, indice: Int): ProjetoDeVideoDoEstudio =
-        p.copy(clipes = p.clipes.toMutableList().apply { add(indice.coerceIn(0, size), clipe) })
-
     data class Posicao(val indice: Int, val msNaLinhaDoClipe: Long, val msNaFonte: Long)
 
-    fun duracaoTotalMs(p: ProjetoDeVideoDoEstudio): Long = p.clipes.sumOf { it.duracaoNaLinhaMs }
+    /** O vídeo final vai até o fim do clipe que acaba por último, em qualquer trilha. */
+    fun duracaoTotalMs(p: ProjetoDeVideoDoEstudio): Long = p.clipes.maxOfOrNull { it.fimNaLinhaMs } ?: 0L
 
-    fun inicioNaLinhaMs(p: ProjetoDeVideoDoEstudio, indice: Int): Long =
-        p.clipes.take(indice.coerceIn(0, p.clipes.size)).sumOf { it.duracaoNaLinhaMs }
+    /** Onde o clipe [indice] começa na linha do tempo. */
+    fun inicioNaLinhaMs(p: ProjetoDeVideoDoEstudio, indice: Int): Long = p.clipes.getOrNull(indice)?.posicaoMs ?: 0L
 
-    /** Clipe sob [msGlobal] (o fim do último conta como dentro dele). */
+    /** Clipes da trilha [trilha] (índices em p.clipes), na ordem do tempo. */
+    fun naTrilha(p: ProjetoDeVideoDoEstudio, trilha: String): List<Int> =
+        p.clipes.indices.filter { p.clipes[it].trilha == trilha }.sortedBy { p.clipes[it].posicaoMs }
+
+    /**
+     * O clipe que aparece em [msGlobal]: o da trilha visível mais alta que tem clipe ali (o fim do último
+     * clipe do vídeo conta como dentro dele). Sem trilha visível com clipe ali: o de qualquer trilha.
+     */
     fun localizar(p: ProjetoDeVideoDoEstudio, msGlobal: Long): Posicao? {
         if (p.clipes.isEmpty()) return null
-        var inicio = 0L
-        p.clipes.forEachIndexed { i, c ->
-            val fim = inicio + c.duracaoNaLinhaMs
-            if (msGlobal < fim || i == p.clipes.lastIndex) {
-                val naLinha = (msGlobal - inicio).coerceIn(0L, c.duracaoNaLinhaMs)
-                val naFonte = c.inicioMs + (naLinha * c.velocidade.toDouble()).roundToLong()
-                return Posicao(i, naLinha, naFonte.coerceIn(c.inicioMs, c.fimMs))
+        val total = duracaoTotalMs(p)
+        val ordem = p.trilhasDeVideo.map { it.id }
+        val visiveis = p.trilhasDeVideo.filter { it.visivel }.map { it.id }.toSet()
+        val sob = p.clipes.indices.filter { i ->
+            val c = p.clipes[i]
+            msGlobal >= c.posicaoMs && (msGlobal < c.fimNaLinhaMs || (msGlobal == total && c.fimNaLinhaMs == total))
+        }.sortedBy { ordem.indexOf(p.clipes[it].trilha).let { k -> if (k < 0) Int.MAX_VALUE else k } }
+        val i = sob.firstOrNull { p.clipes[it].trilha in visiveis } ?: sob.firstOrNull() ?: return null
+        val c = p.clipes[i]
+        val naLinha = (msGlobal - c.posicaoMs).coerceIn(0L, c.duracaoNaLinhaMs)
+        val naFonte = c.inicioMs + (naLinha * c.velocidade.toDouble()).roundToLong()
+        return Posicao(i, naLinha, naFonte.coerceIn(c.inicioMs, c.fimMs))
+    }
+
+    /** Onde um clipe solto em [msGlobal] na [trilha] entra: no meio de um clipe, antes ou depois dele. */
+    fun posicaoParaSoltar(p: ProjetoDeVideoDoEstudio, trilha: String, msGlobal: Long): Long {
+        val ms = msGlobal.coerceAtLeast(0L)
+        val c = p.clipes.firstOrNull { it.trilha == trilha && ms >= it.posicaoMs && ms < it.fimNaLinhaMs } ?: return ms
+        return if (ms - c.posicaoMs < c.duracaoNaLinhaMs / 2) c.posicaoMs else c.fimNaLinhaMs
+    }
+
+    /** Fim do último clipe da [trilha] (0 se vazia). */
+    fun fimDaTrilha(p: ProjetoDeVideoDoEstudio, trilha: String): Long =
+        p.clipes.filter { it.trilha == trilha }.maxOfOrNull { it.fimNaLinhaMs } ?: 0L
+
+    /** Põe [clipe] na [trilha] a partir de [posicaoMs]; os que estiverem no caminho andam para a frente. */
+    fun inserir(p: ProjetoDeVideoDoEstudio, clipe: ClipeDoProjetoDeVideo, trilha: String, posicaoMs: Long): ProjetoDeVideoDoEstudio {
+        val novo = clipe.copy(trilha = trilha, posicaoMs = posicaoMs.coerceAtLeast(0L))
+        return assentar(p.copy(clipes = p.clipes + novo), trilha, primeiro = novo.id)
+    }
+
+    /**
+     * Desfaz sobreposições na [trilha]: em ordem de tempo, quem começa antes do fim do anterior anda para
+     * a frente. [primeiro]: em empate de começo, ele fica antes (o recém-posto tem a vez).
+     */
+    fun assentar(p: ProjetoDeVideoDoEstudio, trilha: String, primeiro: String? = null): ProjetoDeVideoDoEstudio {
+        val ordem = p.clipes.indices.filter { p.clipes[it].trilha == trilha }
+            .sortedWith(compareBy({ p.clipes[it].posicaoMs }, { if (p.clipes[it].id == primeiro) 0 else 1 }))
+        if (ordem.size < 2) return p
+        val lista = p.clipes.toMutableList()
+        var fim = Long.MIN_VALUE
+        var mudou = false
+        ordem.forEach { i ->
+            val c = lista[i]
+            if (c.posicaoMs < fim) {
+                lista[i] = c.copy(posicaoMs = fim)
+                mudou = true
             }
-            inicio = fim
+            fim = lista[i].fimNaLinhaMs
         }
-        return null
+        return if (mudou) p.copy(clipes = lista) else p
     }
 
-    /** Divide o clipe sob [msGlobal]; null se o corte deixaria um pedaço curto demais. */
-    fun dividir(p: ProjetoDeVideoDoEstudio, msGlobal: Long, novoId: String): ProjetoDeVideoDoEstudio? {
-        val pos = localizar(p, msGlobal) ?: return null
-        val c = p.clipes[pos.indice]
-        if (pos.msNaFonte - c.inicioMs < DURACAO_MINIMA_MS || c.fimMs - pos.msNaFonte < DURACAO_MINIMA_MS) return null
-        val primeiro = c.copy(fimMs = pos.msNaFonte)
-        val segundo = c.copy(id = novoId, inicioMs = pos.msNaFonte)
-        return p.copy(clipes = p.clipes.toMutableList().apply { this[pos.indice] = primeiro; add(pos.indice + 1, segundo) })
+    /** Os clipes da [trilha] que começam em [desdeMs] ou depois (menos [sem]) andam [deltaMs]. */
+    private fun puxar(p: ProjetoDeVideoDoEstudio, trilha: String, desdeMs: Long, deltaMs: Long, sem: String): ProjetoDeVideoDoEstudio {
+        if (deltaMs == 0L) return p
+        return p.copy(clipes = p.clipes.map {
+            if (it.trilha == trilha && it.id != sem && it.posicaoMs >= desdeMs) it.copy(posicaoMs = (it.posicaoMs + deltaMs).coerceAtLeast(0L)) else it
+        })
     }
 
-    /** Novo início/fim (ms do arquivo) com limites: dentro do arquivo e com a duração mínima. */
-    fun aparar(p: ProjetoDeVideoDoEstudio, indice: Int, inicioMs: Long? = null, fimMs: Long? = null): ProjetoDeVideoDoEstudio {
+    /**
+     * O clipe [indice] mudou de tamanho (de [antes] para o atual): com [ima], os seguintes da trilha andam
+     * junto com o fim dele; sem, só saem da frente se ele cresceu.
+     */
+    private fun acompanharTamanho(p: ProjetoDeVideoDoEstudio, antes: ClipeDoProjetoDeVideo, indice: Int, ima: Boolean): ProjetoDeVideoDoEstudio {
+        val c = p.clipes[indice]
+        val r = if (ima) puxar(p, c.trilha, antes.fimNaLinhaMs, c.fimNaLinhaMs - antes.fimNaLinhaMs, c.id) else p
+        return assentar(r, c.trilha, primeiro = c.id)
+    }
+
+    /** Divide o clipe [indice] (ou o que aparece em [msGlobal]) em [msGlobal]; null se cair fora ou ficar curto. */
+    fun dividir(p: ProjetoDeVideoDoEstudio, msGlobal: Long, novoId: String, indice: Int? = null): ProjetoDeVideoDoEstudio? {
+        val i = indice ?: localizar(p, msGlobal)?.indice ?: return null
+        val c = p.clipes.getOrNull(i) ?: return null
+        if (msGlobal <= c.posicaoMs || msGlobal >= c.fimNaLinhaMs) return null
+        val naFonte = c.inicioMs + ((msGlobal - c.posicaoMs) * c.velocidade.toDouble()).roundToLong()
+        if (naFonte - c.inicioMs < DURACAO_MINIMA_MS || c.fimMs - naFonte < DURACAO_MINIMA_MS) return null
+        val primeiro = c.copy(fimMs = naFonte)
+        val segundo = c.copy(id = novoId, inicioMs = naFonte, posicaoMs = primeiro.fimNaLinhaMs)
+        return p.copy(clipes = p.clipes.toMutableList().apply { this[i] = primeiro; add(i + 1, segundo) })
+    }
+
+    /**
+     * Novo início/fim (ms do arquivo), dentro do arquivo e com a duração mínima. Sem ímã, aparar o início
+     * mexe a posição junto (o fim fica parado) e não entra no clipe de antes; com ímã, o começo fica parado
+     * e os seguintes da trilha andam junto com o fim.
+     */
+    fun aparar(p: ProjetoDeVideoDoEstudio, indice: Int, inicioMs: Long? = null, fimMs: Long? = null, ima: Boolean = true): ProjetoDeVideoDoEstudio {
         val c = p.clipes.getOrNull(indice) ?: return p
-        var inicio = inicioMs ?: c.inicioMs
-        var fim = fimMs ?: c.fimMs
-        if (inicioMs != null) inicio = inicio.coerceIn(0L, (fim - DURACAO_MINIMA_MS).coerceAtLeast(0L))
-        if (fimMs != null) fim = fim.coerceIn((inicio + DURACAO_MINIMA_MS).coerceAtMost(c.duracaoDaFonteMs), c.duracaoDaFonteMs)
-        return trocar(p, indice, c.copy(inicioMs = inicio, fimMs = fim))
+        val v = c.velocidade.toDouble()
+        val maximo = if (c.ehImagem) DURACAO_MAXIMA_DA_IMAGEM_MS else c.duracaoDaFonteMs
+        var inicio = c.inicioMs
+        var fim = c.fimMs
+        var posicao = c.posicaoMs
+        if (inicioMs != null) {
+            var menor = 0L
+            if (!ima) {
+                // Não passa do começo da linha do tempo nem do fim do clipe de antes na trilha.
+                val antes = p.clipes.filter { it.trilha == c.trilha && it.id != c.id && it.fimNaLinhaMs <= c.posicaoMs }.maxOfOrNull { it.fimNaLinhaMs } ?: 0L
+                menor = maxOf(0L, c.inicioMs - ((c.posicaoMs - antes) * v).roundToLong())
+            }
+            inicio = inicioMs.coerceIn(menor, (fim - DURACAO_MINIMA_MS).coerceAtLeast(menor))
+            if (!ima) posicao = (c.posicaoMs + ((inicio - c.inicioMs) / v).roundToLong()).coerceAtLeast(0L)
+        }
+        if (fimMs != null) fim = fimMs.coerceIn((inicio + DURACAO_MINIMA_MS).coerceAtMost(maximo), maximo)
+        val r = trocar(p, indice, c.copy(inicioMs = inicio, fimMs = fim, posicaoMs = posicao))
+        return acompanharTamanho(r, c, indice, ima)
     }
 
-    fun adicionar(p: ProjetoDeVideoDoEstudio, clipe: ClipeDoProjetoDeVideo, depoisDe: Int? = null): ProjetoDeVideoDoEstudio {
-        val lugar = if (depoisDe == null) p.clipes.size else (depoisDe + 1).coerceIn(0, p.clipes.size)
-        return p.copy(clipes = p.clipes.toMutableList().apply { add(lugar, clipe) })
+    fun remover(p: ProjetoDeVideoDoEstudio, indice: Int, ima: Boolean = true): ProjetoDeVideoDoEstudio {
+        val c = p.clipes.getOrNull(indice) ?: return p
+        val sem = p.copy(clipes = p.clipes.toMutableList().apply { removeAt(indice) })
+        return if (ima) puxar(sem, c.trilha, c.fimNaLinhaMs, -c.duracaoNaLinhaMs, c.id) else sem
     }
 
-    fun remover(p: ProjetoDeVideoDoEstudio, indice: Int): ProjetoDeVideoDoEstudio =
-        if (indice !in p.clipes.indices) p else p.copy(clipes = p.clipes.toMutableList().apply { removeAt(indice) })
-
+    /** A cópia entra logo depois do original, na mesma trilha (os seguintes saem da frente). */
     fun duplicar(p: ProjetoDeVideoDoEstudio, indice: Int, novoId: String): ProjetoDeVideoDoEstudio {
         val c = p.clipes.getOrNull(indice) ?: return p
-        return p.copy(clipes = p.clipes.toMutableList().apply { add(indice + 1, c.copy(id = novoId)) })
+        val copia = c.copy(id = novoId, posicaoMs = c.fimNaLinhaMs)
+        val lista = p.clipes.toMutableList().apply { add(indice + 1, copia) }
+        return assentar(p.copy(clipes = lista), c.trilha, primeiro = novoId)
     }
 
-    fun mover(p: ProjetoDeVideoDoEstudio, de: Int, para: Int): ProjetoDeVideoDoEstudio {
-        if (de !in p.clipes.indices || para !in p.clipes.indices || de == para) return p
-        return p.copy(clipes = p.clipes.toMutableList().apply { add(para, removeAt(de)) })
+    /**
+     * Troca o clipe [indice] de lugar com o vizinho da trilha ([direcao] -1: o de antes; +1: o de depois),
+     * mantendo o vão entre eles. null: não há vizinho.
+     */
+    fun trocarComVizinho(p: ProjetoDeVideoDoEstudio, indice: Int, direcao: Int): ProjetoDeVideoDoEstudio? {
+        val c = p.clipes.getOrNull(indice) ?: return null
+        val trilha = naTrilha(p, c.trilha)
+        val k = trilha.indexOf(indice)
+        val j = trilha.getOrNull(k + direcao) ?: return null
+        val (a, b) = if (direcao < 0) j to indice else indice to j
+        val ca = p.clipes[a]
+        val cb = p.clipes[b]
+        val vao = cb.posicaoMs - ca.fimNaLinhaMs
+        val lista = p.clipes.toMutableList()
+        lista[b] = cb.copy(posicaoMs = ca.posicaoMs)
+        lista[a] = ca.copy(posicaoMs = ca.posicaoMs + cb.duracaoNaLinhaMs + vao)
+        return p.copy(clipes = lista)
     }
 
-    fun definirVelocidade(p: ProjetoDeVideoDoEstudio, indice: Int, velocidade: Float): ProjetoDeVideoDoEstudio {
+    fun definirVelocidade(p: ProjetoDeVideoDoEstudio, indice: Int, velocidade: Float, ima: Boolean = true): ProjetoDeVideoDoEstudio {
         val c = p.clipes.getOrNull(indice)?.takeIf { !it.ehImagem } ?: return p
-        return trocar(p, indice, c.copy(velocidade = velocidade.coerceIn(VELOCIDADES.first(), VELOCIDADES.last())))
+        val r = trocar(p, indice, c.copy(velocidade = velocidade.coerceIn(VELOCIDADES.first(), VELOCIDADES.last())))
+        return acompanharTamanho(r, c, indice, ima)
     }
 
     fun alternarAudio(p: ProjetoDeVideoDoEstudio, indice: Int): ProjetoDeVideoDoEstudio {
@@ -157,10 +254,21 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         return trocar(p, indice, c.copy(semAudio = !c.semAudio))
     }
 
+    /**
+     * Leva o clipe [indice] para [posicaoMs] na trilha [trilha] (null: uma nova no topo). Se lá já houver
+     * clipe nesse trecho, ele vai para uma trilha nova logo acima dela.
+     */
+    fun moverClipe(p: ProjetoDeVideoDoEstudio, indice: Int, posicaoMs: Long, trilha: String?): ProjetoDeVideoDoEstudio {
+        val c = p.clipes.getOrNull(indice) ?: return p
+        val movido = c.copy(posicaoMs = posicaoMs.coerceAtLeast(0L))
+        val (base, alvo) = TrilhasDeVideoDoEstudio.lugarPara(p, trilha, movido, semOId = c.id)
+        return trocar(base, indice, movido.copy(trilha = alvo))
+    }
+
     /** Razão largura/altura do vídeo final (null: sem como saber ainda). */
     fun razaoDeSaida(p: ProjetoDeVideoDoEstudio): Float? {
         p.proporcao.razao?.let { return it }
-        val primeiro = p.clipes.firstOrNull { it.largura > 0 && it.altura > 0 } ?: return null
+        val primeiro = p.clipes.filter { it.largura > 0 && it.altura > 0 }.minByOrNull { it.posicaoMs } ?: return null
         return primeiro.largura.toFloat() / primeiro.altura
     }
 
@@ -178,7 +286,7 @@ object EdicaoDoProjetoDeVideoDoEstudio {
             appendLine(
                 listOf(
                     "clipe", c.id, c.uri, c.titulo, c.duracaoDaFonteMs, c.inicioMs, c.fimMs,
-                    c.velocidade, c.semAudio, c.largura, c.altura, c.ehImagem,
+                    c.velocidade, c.semAudio, c.largura, c.altura, c.ehImagem, c.posicaoMs, c.trilha,
                 ).joinToString("\t") { cod(it.toString()) },
             )
         }
@@ -196,9 +304,8 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         p.grupos.forEach { g ->
             appendLine(listOf("grupo", g.id, g.nome, g.mudo, g.volume, g.expandido).joinToString("\t") { cod(it.toString()) })
         }
-        if (p.trilhaDeVideo != TrilhaDeVideo()) {
-            val v = p.trilhaDeVideo
-            appendLine(listOf("video", v.visivel, v.mudo, v.volume).joinToString("\t") { cod(it.toString()) })
+        p.trilhasDeVideo.forEach { t ->
+            appendLine(listOf("trilhav", t.id, t.nome, t.visivel, t.mudo, t.volume).joinToString("\t") { cod(it.toString()) })
         }
     }
 
@@ -210,7 +317,12 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         val audios = mutableListOf<AudioDoProjetoDeVideo>()
         val trilhas = mutableListOf<TrilhaDeAudio>()
         val grupos = mutableListOf<GrupoDeTrilhas>()
-        var video = TrilhaDeVideo()
+        val trilhasDeVideo = mutableListOf<TrilhaDeVideo>()
+        // Projeto de antes das trilhas de vídeo iguais: clipes em sequência na "principal", com o estado
+        // dela numa linha "video"; e (por pouco tempo) clipes por cima em linhas "cobertura".
+        var principalAntiga: TrilhaDeVideo? = null
+        val trilhasDeCimaAntigas = mutableListOf<TrilhaDeVideo>()
+        var emSequencia = 0L
         // Projeto de antes das trilhas: o campo 11 era um número de faixa.
         val dicasAntigas = mutableListOf<Int>()
         linhas.drop(1).forEach { linha ->
@@ -234,8 +346,14 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                             // Projetos antigos (sem o campo) só tinham vídeo.
                             ehImagem = campos.getOrNull(11)?.toBoolean() ?: false,
                         )
-                    }.getOrNull()
-                    if (clipe != null) clipes += clipe
+                    }.getOrNull() ?: return@forEach
+                    val posicao = campos.getOrNull(12)?.toLongOrNull()
+                    clipes += if (posicao != null) {
+                        clipe.copy(posicaoMs = posicao, trilha = campos.getOrNull(13).orEmpty())
+                    } else {
+                        // Da principal antiga: um depois do outro.
+                        clipe.copy(posicaoMs = emSequencia, trilha = PRINCIPAL_ANTIGA).also { emSequencia += clipe.duracaoNaLinhaMs }
+                    }
                 }
                 "audio" -> {
                     if (campos.size < 11) return@forEach
@@ -266,14 +384,46 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                 "grupo" -> runCatching {
                     grupos += GrupoDeTrilhas(campos[1], campos[2], campos[3].toBoolean(), campos[4].toFloat(), campos[5].toBoolean())
                 }
-                "video" -> runCatching { video = TrilhaDeVideo(campos[1].toBoolean(), campos[2].toBoolean(), campos[3].toFloat()) }
+                "trilhav" -> runCatching {
+                    trilhasDeVideo += TrilhaDeVideo(campos[1], campos[2], campos[3].toBoolean(), campos[4].toBoolean(), campos[5].toFloat())
+                }
+                "video" -> runCatching {
+                    principalAntiga = TrilhaDeVideo(PRINCIPAL_ANTIGA, "", campos[1].toBoolean(), campos[2].toBoolean(), campos[3].toFloat())
+                }
+                "cobertura" -> runCatching {
+                    clipes += ClipeDoProjetoDeVideo(
+                        id = campos[1],
+                        uri = campos[2],
+                        titulo = campos[3],
+                        duracaoDaFonteMs = campos[4].toLong(),
+                        inicioMs = campos[5].toLong(),
+                        fimMs = campos[6].toLong(),
+                        velocidade = campos[7].toFloat(),
+                        semAudio = campos.getOrNull(13)?.toBooleanStrictOrNull() ?: true,
+                        largura = campos[8].toInt(),
+                        altura = campos[9].toInt(),
+                        ehImagem = campos[10].toBoolean(),
+                        posicaoMs = campos[11].toLong(),
+                        trilha = campos.getOrNull(12).orEmpty(),
+                    )
+                }
+                "trilhadevideo" -> runCatching { trilhasDeCimaAntigas += TrilhaDeVideo(campos[1], campos[2], campos[3].toBoolean()) }
             }
         }
-        val p = ProjetoDeVideoDoEstudio(clipes, proporcao, audios, trilhas, grupos, video)
+        if (trilhasDeVideo.isEmpty() && (clipes.isNotEmpty() || principalAntiga != null || trilhasDeCimaAntigas.isNotEmpty())) {
+            // A principal antiga vira a trilha de baixo, com o nome livre seguinte às de cima.
+            val baixo = (principalAntiga ?: TrilhaDeVideo(PRINCIPAL_ANTIGA, "")).copy(id = PRINCIPAL_ANTIGA)
+            trilhasDeVideo += trilhasDeCimaAntigas
+            trilhasDeVideo += baixo.copy(nome = TrilhasDeVideoDoEstudio.nomeLivre(trilhasDeCimaAntigas, preferido = 1))
+        }
+        val p = TrilhasDeVideoDoEstudio.organizar(ProjetoDeVideoDoEstudio(clipes, proporcao, audios, trilhas, grupos, trilhasDeVideo))
         val antigo = trilhas.isEmpty() && audios.isNotEmpty() && audios.all { it.trilha.isEmpty() } &&
             linhas.any { it.startsWith("audio\t") && it.split('\t').getOrNull(11)?.toIntOrNull() != null }
         return if (antigo) TrilhasDoProjetoDeVideoDoEstudio.migrarDasFaixasAntigas(p, dicasAntigas) else p
     }
+
+    /** Id que a principal antiga ganha ao virar a trilha de baixo. */
+    private const val PRINCIPAL_ANTIGA = "v0"
 
     private fun cod(s: String) = URLEncoder.encode(s, "UTF-8")
     private fun dec(s: String) = URLDecoder.decode(s, "UTF-8")

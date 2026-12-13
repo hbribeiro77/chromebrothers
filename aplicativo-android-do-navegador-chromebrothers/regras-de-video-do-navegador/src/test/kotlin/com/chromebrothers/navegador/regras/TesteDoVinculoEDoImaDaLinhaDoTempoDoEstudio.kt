@@ -15,7 +15,7 @@ class TesteDoVinculoEDoImaDaLinhaDoTempoDoEstudio {
 
     /** Dois clipes de 4 s; o áudio do segundo separado (vinculado, em 4 s). */
     private fun projeto(): ProjetoDeVideoDoEstudio {
-        val p = ProjetoDeVideoDoEstudio(listOf(clipe("a"), clipe("b")))
+        val p = projetoEmSequencia(clipe("a"), clipe("b"))
         return A.separar(p, 1, "som")!!
     }
 
@@ -49,11 +49,11 @@ class TesteDoVinculoEDoImaDaLinhaDoTempoDoEstudio {
     fun vinculadoAcompanhaAoTrocarAOrdemEApareAntesDoZero() {
         val antes = projeto()
         // O segundo clipe vai para o começo: o som vai para 0.
-        val trocado = antes.copy(clipes = antes.clipes.reversed())
+        val trocado = E.trocarComVizinho(antes, 1, -1)!!
         assertEquals(0, A.acompanharClipes(antes, trocado).audios[0].posicaoMs)
         // Se andaria para antes do zero, o começo do som é aparado.
         val adiantado = antes.copy(audios = listOf(antes.audios[0].copy(posicaoMs = 3_000)))
-        val r = A.acompanharClipes(adiantado, adiantado.copy(clipes = adiantado.clipes.reversed()))
+        val r = A.acompanharClipes(adiantado, E.trocarComVizinho(adiantado, 1, -1)!!)
         assertEquals(0, r.audios[0].posicaoMs)
         assertEquals(1_000, r.audios[0].inicioMs)
     }
@@ -109,7 +109,7 @@ class TesteDoVinculoEDoImaDaLinhaDoTempoDoEstudio {
         assertEquals(Ima.Encaixe(2_000, 4_000), Ima.encaixarBloco(2_050, 2_000, pontos, 100))
         // O começo mais perto ganha.
         assertEquals(Ima.Encaixe(6_100, 6_100), Ima.encaixarBloco(6_080, 1_800, pontos, 100))
-        // Aparando o clipe 1, só contam as emendas antes dele.
-        assertEquals(listOf(0L, 4_000L), Ima.pontos(p, semOAudio = 0, ateOClipe = 1))
+        // Os clipes que andam junto (aqui, o b) não atraem.
+        assertEquals(listOf(0L, 4_000L), Ima.pontos(p, semOAudio = 0, semOsClipes = setOf("b")))
     }
 }

@@ -15,7 +15,7 @@ class TesteDasTrilhasDoProjetoDeVideoDoEstudio {
 
     /** Um áudio solto e a separação dele em quatro, num grupo. */
     private fun separado(): ProjetoDeVideoDoEstudio {
-        val p = T.organizar(ProjetoDeVideoDoEstudio(listOf(clipe), audios = listOf(audio("x", 0, "Trilha"), audio("solto", 3_000, "Locução"))))
+        val p = T.organizar(projetoEmSequencia(clipe).copy(audios = listOf(audio("x", 0, "Trilha"), audio("solto", 3_000, "Locução"))))
         val x = p.audios[0]
         return T.agruparSeparacao(
             p, 0, "Áudio separado",
@@ -77,7 +77,8 @@ class TesteDasTrilhasDoProjetoDeVideoDoEstudio {
 
     @Test
     fun trilhasEGruposFicamGravados() {
-        val p = T.alternarVideoMudo(T.renomearTrilha(separado(), "t1", "Minha"))
+        val s = T.renomearTrilha(separado(), "t1", "Minha")
+        val p = TrilhasDeVideoDoEstudio.alternarMudo(s, s.trilhasDeVideo.single().id)
         assertEquals(p, E.desserializar(E.serializar(p)))
     }
 
@@ -99,5 +100,53 @@ class TesteDasTrilhasDoProjetoDeVideoDoEstudio {
             campos.joinToString("\t")
         }
         assertEquals(listOf("Original", "Voz", "Efeitos", "Música"), E.desserializar(texto)!!.trilhasDeAudio.map { it.nome })
+    }
+
+    @Test
+    fun moverParaOutraTrilhaSoSeCouber() {
+        val p = T.organizar(ProjetoDeVideoDoEstudio(audios = listOf(audio("a", 0), audio("b", 1_000), audio("c", 5_000))))
+        // a e b se sobrepõem: b foi para a trilha 2; c cabe na 1.
+        assertEquals(listOf("t1", "t2", "t1"), p.audios.map { it.trilha })
+        val c2 = T.moverParaTrilha(p, 2, "t2")!!
+        assertEquals("t2", c2.audios[2].trilha)
+        // b não cabe na trilha 1 (bate em a).
+        assertEquals(null, T.moverParaTrilha(p, 1, "t1"))
+        // Para uma trilha nova: ela nasce no fim, e a de onde saiu fica (vazia ou não).
+        val novo = T.moverParaTrilha(p, 0, null)!!
+        assertEquals(3, novo.trilhasDeAudio.size)
+        assertEquals(novo.trilhasDeAudio.last().id, novo.audios[0].trilha)
+        assertEquals(novo, T.organizar(novo))
+    }
+
+    @Test
+    fun trilhaVaziaFicaEPodeSerExcluida() {
+        val (p, id) = T.criarTrilha(T.organizar(ProjetoDeVideoDoEstudio(audios = listOf(audio("a", 0)))))
+        assertEquals(listOf("Áudio 1", "Áudio 2"), p.trilhasDeAudio.map { it.nome })
+        assertEquals(2, T.linhas(p).size)
+        // Gravada e lida de volta, a vazia continua lá.
+        val lido = E.desserializar(E.serializar(p))!!
+        assertEquals(p.trilhasDeAudio, lido.trilhasDeAudio)
+        val sem = T.excluirTrilha(p, "t1")
+        assertEquals(listOf(id), sem.trilhasDeAudio.map { it.id })
+        assertTrue(sem.audios.isEmpty())
+    }
+
+    @Test
+    fun trilhaNovaDepoisDeUmGrupoEntraDepoisDele() {
+        val p = separado()
+        val (q, id) = T.criarTrilha(p, depoisDe = p.trilhasDeAudio[1].id)
+        assertEquals(4, q.trilhasDeAudio.indexOfFirst { it.id == id })
+    }
+
+    @Test
+    fun desfazerEExcluirGrupo() {
+        val p = T.definirVolumeDoGrupo(separado(), "g1", 0.5f)
+        val solto = T.desfazerGrupo(p, "g1")
+        assertTrue(solto.grupos.isEmpty())
+        assertEquals(5, solto.trilhasDeAudio.size)
+        assertEquals(0.5f, solto.trilhasDeAudio[1].volume)
+        val sem = T.excluirGrupo(p, "g1")
+        assertEquals(listOf("solto"), sem.audios.map { it.id })
+        assertEquals(listOf("Áudio 1"), sem.trilhasDeAudio.map { it.nome })
     }
 }

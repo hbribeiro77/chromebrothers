@@ -9,7 +9,8 @@ class TesteDoProjetoDeVideoDoEstudio {
     private fun clipe(id: String, inicio: Long, fim: Long, fonte: Long = 10_000, velocidade: Float = 1f) =
         ClipeDoProjetoDeVideo(id, "file:///$id.mp4", id, fonte, inicio, fim, velocidade, largura = 1920, altura = 1080)
 
-    private val projeto = ProjetoDeVideoDoEstudio(listOf(clipe("a", 0, 4_000), clipe("b", 1_000, 3_000, velocidade = 2f)))
+    /** a: 0–4 s; b: 4–5 s (2x). */
+    private val projeto = projetoEmSequencia(clipe("a", 0, 4_000), clipe("b", 1_000, 3_000, velocidade = 2f))
 
     @Test
     fun duracaoConsideraAVelocidade() {
@@ -23,7 +24,8 @@ class TesteDoProjetoDeVideoDoEstudio {
         assertEquals(E.Posicao(0, 2_500, 2_500), E.localizar(projeto, 2_500))
         // 500 ms na linha do clipe em 2x = 1000 ms do arquivo, a partir do início 1000.
         assertEquals(E.Posicao(1, 500, 2_000), E.localizar(projeto, 4_500))
-        assertEquals(E.Posicao(1, 1_000, 3_000), E.localizar(projeto, 99_999))
+        assertEquals(E.Posicao(1, 1_000, 3_000), E.localizar(projeto, 5_000))
+        assertNull(E.localizar(projeto, 99_999))
         assertNull(E.localizar(ProjetoDeVideoDoEstudio(), 0))
     }
 
@@ -33,6 +35,7 @@ class TesteDoProjetoDeVideoDoEstudio {
         assertEquals(listOf("a", "b", "b2"), r.clipes.map { it.id })
         assertEquals(1_000L to 2_000L, r.clipes[1].inicioMs to r.clipes[1].fimMs)
         assertEquals(2_000L to 3_000L, r.clipes[2].inicioMs to r.clipes[2].fimMs)
+        assertEquals(4_500, r.clipes[2].posicaoMs)
         assertEquals(E.duracaoTotalMs(projeto), E.duracaoTotalMs(r))
     }
 
@@ -51,11 +54,51 @@ class TesteDoProjetoDeVideoDoEstudio {
     }
 
     @Test
-    fun moverDuplicarRemover() {
-        assertEquals(listOf("b", "a"), E.mover(projeto, 0, 1).clipes.map { it.id })
-        assertEquals(listOf("a", "a2", "b"), E.duplicar(projeto, 0, "a2").clipes.map { it.id })
-        assertEquals(listOf("b"), E.remover(projeto, 0).clipes.map { it.id })
-        assertEquals(projeto, E.mover(projeto, 0, 5))
+    fun comImaOsSeguintesAndamJunto() {
+        // a perde 1 s no fim: b vem para 3 s.
+        assertEquals(3_000, E.aparar(projeto, 0, fimMs = 3_000, ima = true).clipes[1].posicaoMs)
+        // a perde 1 s no começo: a fica no 0 e b vem para 3 s.
+        val r = E.aparar(projeto, 0, inicioMs = 1_000, ima = true)
+        assertEquals(0L to 3_000L, r.clipes[0].posicaoMs to r.clipes[1].posicaoMs)
+        // Excluir puxa; mais devagar empurra.
+        assertEquals(0, E.remover(projeto, 0, ima = true).clipes.single().posicaoMs)
+        assertEquals(8_000, E.definirVelocidade(projeto, 0, 0.5f, ima = true).clipes[1].posicaoMs)
+    }
+
+    @Test
+    fun semImaFicaOVaoMasNinguemPassaPorCima() {
+        // Encurtar o fim deixa o vão; o começo anda (o fim fica parado).
+        assertEquals(4_000, E.aparar(projeto, 0, fimMs = 3_000, ima = false).clipes[1].posicaoMs)
+        val r = E.aparar(projeto, 0, inicioMs = 1_000, ima = false)
+        assertEquals(1_000L to 4_000L, r.clipes[0].posicaoMs to r.clipes[1].posicaoMs)
+        // Esticar de volta o começo não passa do 0.
+        assertEquals(0L, E.aparar(r, 0, inicioMs = 0, ima = false).clipes[0].posicaoMs)
+        assertEquals(4_000, E.remover(projeto, 0, ima = false).clipes.single().posicaoMs)
+        // Crescer empurra o de depois mesmo sem ímã.
+        assertEquals(8_000, E.definirVelocidade(projeto, 0, 0.5f, ima = false).clipes[1].posicaoMs)
+    }
+
+    @Test
+    fun duplicarInserirETrocar() {
+        val d = E.duplicar(projeto, 0, "a2")
+        assertEquals(listOf("a" to 0L, "a2" to 4_000L, "b" to 8_000L), d.clipes.map { it.id to it.posicaoMs })
+        // Inserir no meio empurra só quem está no caminho.
+        val i = E.inserir(projeto, clipe("x", 0, 500), "v1", 4_000)
+        assertEquals(4_500, i.clipes.first { it.id == "b" }.posicaoMs)
+        val longe = E.inserir(projeto, clipe("x", 0, 500), "v1", 9_000)
+        assertEquals(4_000, longe.clipes.first { it.id == "b" }.posicaoMs)
+        // Trocar com o vizinho mantém o vão.
+        val comVao = projeto.copy(clipes = projeto.clipes.mapIndexed { k, c -> if (k == 1) c.copy(posicaoMs = 6_000) else c })
+        val t = E.trocarComVizinho(comVao, 0, +1)!!
+        assertEquals(0L to 3_000L, t.clipes[1].posicaoMs to t.clipes[0].posicaoMs)
+        assertNull(E.trocarComVizinho(projeto, 0, -1))
+    }
+
+    @Test
+    fun soltarPelaMetadeDoClipe() {
+        assertEquals(0, E.posicaoParaSoltar(projeto, "v1", 1_000))
+        assertEquals(4_000, E.posicaoParaSoltar(projeto, "v1", 3_000))
+        assertEquals(9_000, E.posicaoParaSoltar(projeto, "v1", 9_000))
     }
 
     @Test
@@ -74,7 +117,9 @@ class TesteDoProjetoDeVideoDoEstudio {
     @Test
     fun gravaELeDeVolta() {
         val estranho = projeto.copy(
-            clipes = projeto.clipes + clipe("c", 0, 500).copy(titulo = "tab\taqui e\nlinha", uri = "content://x/y%20z", semAudio = true),
+            clipes = projeto.clipes + clipe("c", 0, 500).copy(
+                titulo = "tab\taqui e\nlinha", uri = "content://x/y%20z", semAudio = true, posicaoMs = 7_000, trilha = "v1",
+            ),
             proporcao = ProporcaoDoVideoDoEstudio.QUADRADO,
         )
         assertEquals(estranho, E.desserializar(E.serializar(estranho)))
@@ -85,7 +130,7 @@ class TesteDoProjetoDeVideoDoEstudio {
     fun imagemTemDuracaoPadraoENaoMudaVelocidadeNemAudio() {
         val img = E.clipeDeImagem("i", "file:///i.png", "i", 800, 600)
         assertEquals(3_000, img.duracaoNaLinhaMs)
-        val p = ProjetoDeVideoDoEstudio(listOf(img))
+        val p = projetoEmSequencia(img)
         assertEquals(p, E.definirVelocidade(p, 0, 2f))
         assertEquals(p, E.alternarAudio(p, 0))
         assertEquals(60_000L, E.aparar(p, 0, fimMs = 999_999).clipes[0].fimMs)
@@ -93,22 +138,34 @@ class TesteDoProjetoDeVideoDoEstudio {
     }
 
     @Test
-    fun projetoAntigoSemCampoDeImagemContinuaLendo() {
-        val antigo = E.serializar(projeto).lines().joinToString("\n") { linha ->
-            if (linha.startsWith("clipe")) linha.substringBeforeLast('\t') else linha
-        }
-        assertEquals(projeto, E.desserializar(antigo))
+    fun projetoAntigoViraATrilhaDeBaixoEmSequencia() {
+        // Formato de antes: sem imagem/posição/trilha nos clipes, com a linha "video" da principal.
+        val antigo = listOf(
+            "projeto-de-video-do-estudio 1",
+            "proporcao\tORIGINAL",
+            "clipe\ta\tfile%3A%2F%2F%2Fa.mp4\ta\t10000\t0\t4000\t1.0\tfalse\t1920\t1080",
+            "clipe\tb\tfile%3A%2F%2F%2Fb.mp4\tb\t10000\t1000\t3000\t2.0\tfalse\t1920\t1080",
+            "video\tfalse\ttrue\t0.5",
+        ).joinToString("\n")
+        val p = E.desserializar(antigo)!!
+        assertEquals(listOf(0L, 4_000L), p.clipes.map { it.posicaoMs })
+        val t = p.trilhasDeVideo.single()
+        assertEquals(listOf("Vídeo 1", false, true, 0.5f), listOf(t.nome, t.visivel, t.mudo, t.volume))
+        assertEquals(listOf(t.id, t.id), p.clipes.map { it.trilha })
     }
 
     @Test
-    fun insercaoPelaMetadeDoClipe() {
-        // a: 0..4000, b: 4000..5000
-        assertEquals(0, E.indiceDeInsercao(projeto, 1_000))
-        assertEquals(1, E.indiceDeInsercao(projeto, 3_000))
-        assertEquals(1, E.indiceDeInsercao(projeto, 4_200))
-        assertEquals(2, E.indiceDeInsercao(projeto, 4_800))
-        assertEquals(2, E.indiceDeInsercao(projeto, 50_000))
-        assertEquals(0, E.indiceDeInsercao(ProjetoDeVideoDoEstudio(), 0))
-        assertEquals(listOf("a", "x", "b"), E.inserir(projeto, clipe("x", 0, 500), 1).clipes.map { it.id })
+    fun projetoComClipesPorCimaDaVersaoDeTesteTambemLe() {
+        val antigo = listOf(
+            "projeto-de-video-do-estudio 1",
+            "clipe\ta\tfile%3A%2F%2F%2Fa.mp4\ta\t10000\t0\t4000\t1.0\tfalse\t1920\t1080\tfalse",
+            "cobertura\tc\tfile%3A%2F%2F%2Fc.mp4\tc\t5000\t0\t5000\t1.0\t854\t480\tfalse\t1500\tv1\tfalse",
+            "trilhadevideo\tv1\tV%C3%ADdeo+2\ttrue",
+        ).joinToString("\n")
+        val p = E.desserializar(antigo)!!
+        assertEquals(listOf("Vídeo 2", "Vídeo 1"), p.trilhasDeVideo.map { it.nome })
+        val c = p.clipes.first { it.id == "c" }
+        assertEquals(listOf(1_500L, "v1", false), listOf(c.posicaoMs, c.trilha, c.semAudio))
+        assertEquals(6_500, E.duracaoTotalMs(p))
     }
 }

@@ -19,12 +19,6 @@ data class GrupoDeTrilhas(
     val expandido: Boolean = true,
 )
 
-/** A trilha dos clipes. Escondida, a imagem sai preta; muda, os clipes perdem o som. */
-data class TrilhaDeVideo(
-    val visivel: Boolean = true,
-    val mudo: Boolean = false,
-    val volume: Float = 1f,
-)
 
 object TrilhasDoProjetoDeVideoDoEstudio {
     /** Uma linha abaixo da do vídeo, de cima para baixo. */
@@ -46,14 +40,20 @@ object TrilhasDoProjetoDeVideoDoEstudio {
     }
 
     /** Nome para a trilha nova de [a]: o tipo da separação, se ele tiver um; senão "Áudio N". */
-    fun nomePara(a: AudioDoProjetoDeVideo, trilhas: List<TrilhaDeAudio>): String =
-        NOMES_DA_SEPARACAO.firstOrNull { a.titulo.startsWith("$it · ") }
-            ?: "Áudio ${trilhas.count { it.grupo.isEmpty() } + 1}"
+    fun nomePara(a: AudioDoProjetoDeVideo?, trilhas: List<TrilhaDeAudio>): String =
+        NOMES_DA_SEPARACAO.firstOrNull { a != null && a.titulo.startsWith("$it · ") } ?: nomeLivre(trilhas)
+
+    /** "Áudio N" com o menor N que nenhuma trilha usa. */
+    private fun nomeLivre(trilhas: List<TrilhaDeAudio>): String {
+        var n = 1
+        while (trilhas.any { it.nome == "Áudio $n" }) n++
+        return "Áudio $n"
+    }
 
     /**
      * Deixa o projeto em ordem: cada bloco numa trilha que existe, sem bater em outro bloco dela. Quem
      * não tem trilha (ou bateria) vai para a primeira trilha solta que estiver livre, ou para uma nova.
-     * Trilhas vazias e grupos vazios somem; as trilhas de um grupo ficam juntas.
+     * Trilhas vazias ficam (o usuário cria e apaga); grupos sem trilha somem; as trilhas de um grupo ficam juntas.
      */
     fun organizar(p: ProjetoDeVideoDoEstudio): ProjetoDeVideoDoEstudio {
         val trilhas = p.trilhasDeAudio.toMutableList()
@@ -75,7 +75,7 @@ object TrilhasDoProjetoDeVideoDoEstudio {
             ocupado.getOrPut(alvo.id) { mutableListOf() } += a
             audios[i] = a.copy(trilha = alvo.id)
         }
-        val restantes = trilhas.filter { !ocupado[it.id].isNullOrEmpty() }
+        val restantes = trilhas.distinctBy { it.id }
         val grupos = p.grupos.filter { g -> restantes.any { it.grupo == g.id } }
         val ordenadas = mutableListOf<TrilhaDeAudio>()
         restantes.forEach { t ->
@@ -151,9 +151,76 @@ object TrilhasDoProjetoDeVideoDoEstudio {
     fun renomearGrupo(p: ProjetoDeVideoDoEstudio, id: String, nome: String) =
         if (nome.isBlank()) p else mudarGrupo(p, id) { it.copy(nome = nome.trim()) }
 
-    fun alternarVideoVisivel(p: ProjetoDeVideoDoEstudio) = p.copy(trilhaDeVideo = p.trilhaDeVideo.copy(visivel = !p.trilhaDeVideo.visivel))
-    fun alternarVideoMudo(p: ProjetoDeVideoDoEstudio) = p.copy(trilhaDeVideo = p.trilhaDeVideo.copy(mudo = !p.trilhaDeVideo.mudo))
-    fun definirVolumeDoVideo(p: ProjetoDeVideoDoEstudio, v: Float) = p.copy(trilhaDeVideo = p.trilhaDeVideo.copy(volume = volumeValido(v)))
+
+    /** Bloco [a] cabe na trilha [id] sem bater em outro bloco dela ([semOIndice] = ele mesmo, que está saindo)? */
+    fun cabe(p: ProjetoDeVideoDoEstudio, id: String, a: AudioDoProjetoDeVideo, semOIndice: Int = -1): Boolean =
+        p.audios.withIndex().none { (i, b) -> i != semOIndice && b.trilha == id && sobrepoe(a, b) }
+
+    /** Trilha de áudio nova e vazia, logo depois de [depoisDe] (fora de grupo) ou no fim. Devolve o projeto e o id. */
+    fun criarTrilha(p: ProjetoDeVideoDoEstudio, depoisDe: String? = null): Pair<ProjetoDeVideoDoEstudio, String> {
+        val o = organizar(p)
+        val nova = TrilhaDeAudio(novoId("t", o.trilhasDeAudio.map { it.id }), nomeLivre(o.trilhasDeAudio))
+        val trilhas = o.trilhasDeAudio.toMutableList()
+        val ancora = trilhas.indexOfFirst { it.id == depoisDe }
+        if (ancora < 0) {
+            trilhas += nova
+        } else {
+            // Depois do grupo inteiro, se a âncora estiver num.
+            val grupo = trilhas[ancora].grupo
+            val ultima = if (grupo.isEmpty()) ancora else trilhas.indexOfLast { it.grupo == grupo }
+            trilhas.add(ultima + 1, nova)
+        }
+        return organizar(o.copy(trilhasDeAudio = trilhas)) to nova.id
+    }
+
+    /**
+     * Passa o bloco [indice] para a trilha [id] (null = uma trilha nova no fim), na mesma posição de tempo.
+     * null: a trilha não existe ou já tem outro bloco nesse trecho.
+     */
+    fun moverParaTrilha(p: ProjetoDeVideoDoEstudio, indice: Int, id: String?): ProjetoDeVideoDoEstudio? {
+        val o = organizar(p)
+        val a = o.audios.getOrNull(indice) ?: return null
+        val (base, alvo) = if (id == null) criarTrilha(o) else o to id
+        if (trilha(base, alvo) == null || !cabe(base, alvo, a, semOIndice = indice)) return null
+        if (a.trilha == alvo) return o
+        return organizar(base.copy(audios = base.audios.toMutableList().apply { this[indice] = a.copy(trilha = alvo) }))
+    }
+
+    /** Tira a trilha [id] e os blocos dela. */
+    fun excluirTrilha(p: ProjetoDeVideoDoEstudio, id: String): ProjetoDeVideoDoEstudio {
+        val o = organizar(p)
+        return organizar(o.copy(audios = o.audios.filter { it.trilha != id }, trilhasDeAudio = o.trilhasDeAudio.filter { it.id != id }))
+    }
+
+    /** As trilhas do grupo viram soltas (mudo e volume do grupo passam para cada uma). */
+    fun desfazerGrupo(p: ProjetoDeVideoDoEstudio, id: String): ProjetoDeVideoDoEstudio {
+        val o = organizar(p)
+        val g = grupo(o, id) ?: return o
+        val trilhas = o.trilhasDeAudio.map {
+            if (it.grupo != id) it else it.copy(grupo = "", mudo = it.mudo || g.mudo, volume = volumeValido(it.volume * g.volume))
+        }
+        return organizar(o.copy(trilhasDeAudio = trilhas, grupos = o.grupos.filter { it.id != id }))
+    }
+
+    /** Tira o grupo, as trilhas dele e os blocos delas. */
+    fun excluirGrupo(p: ProjetoDeVideoDoEstudio, id: String): ProjetoDeVideoDoEstudio {
+        val o = organizar(p)
+        val ids = o.trilhasDeAudio.filter { it.grupo == id }.map { it.id }.toSet()
+        return organizar(
+            o.copy(
+                audios = o.audios.filter { it.trilha !in ids },
+                trilhasDeAudio = o.trilhasDeAudio.filter { it.id !in ids },
+                grupos = o.grupos.filter { it.id != id },
+            ),
+        )
+    }
+
+    /** Quantos blocos há na trilha [id] (ou em todas as trilhas do grupo [id]). */
+    fun blocosNaTrilha(p: ProjetoDeVideoDoEstudio, id: String) = p.audios.count { it.trilha == id }
+    fun blocosNoGrupo(p: ProjetoDeVideoDoEstudio, id: String): Int {
+        val ids = p.trilhasDeAudio.filter { it.grupo == id }.map { it.id }.toSet()
+        return p.audios.count { it.trilha in ids }
+    }
 
     /**
      * Troca o bloco [indice] pelos [blocos] separados dele, cada um numa trilha nova (nome = primeiro do par),
@@ -176,6 +243,9 @@ object TrilhasDoProjetoDeVideoDoEstudio {
         val novosBlocos = blocos.mapIndexed { i, (_, a) -> a.copy(trilha = novas[i].id) }
         val audios = o.audios.toMutableList().apply { removeAt(indice); addAll(indice, novosBlocos) }
         val trilhas = o.trilhasDeAudio.toMutableList().apply { addAll(lugar, novas) }
+        // A trilha de onde o bloco saiu, se ficou vazia, dá lugar ao grupo.
+        val deOnde = o.audios[indice].trilha
+        if (audios.none { it.trilha == deOnde }) trilhas.removeAll { it.id == deOnde }
         return organizar(
             o.copy(audios = audios, trilhasDeAudio = trilhas, grupos = o.grupos + GrupoDeTrilhas(idDoGrupo, nomeDoGrupo)),
         )

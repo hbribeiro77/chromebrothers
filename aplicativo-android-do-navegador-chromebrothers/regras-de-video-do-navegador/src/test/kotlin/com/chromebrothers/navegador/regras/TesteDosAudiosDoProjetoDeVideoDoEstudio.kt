@@ -14,7 +14,7 @@ class TesteDosAudiosDoProjetoDeVideoDoEstudio {
     private fun audio(id: String, posicao: Long, inicio: Long = 0, fim: Long = 2_000) =
         AudioDoProjetoDeVideo(id, "file:///$id.mp4", id, 10_000, inicio, fim, posicao)
 
-    private val projeto = ProjetoDeVideoDoEstudio(listOf(clipe("a", 0, 4_000), clipe("b", 1_000, 3_000, velocidade = 2f)))
+    private val projeto = projetoEmSequencia(clipe("a", 0, 4_000), clipe("b", 1_000, 3_000, velocidade = 2f))
 
     @Test
     fun separarDeixaOClipeMudoEAlinhaOBloco() {
@@ -80,8 +80,8 @@ class TesteDosAudiosDoProjetoDeVideoDoEstudio {
         assertEquals(listOf(0, 1, 2, 3), A.faixas(movido))
         assertEquals(listOf(0, 1, 2, 3), A.faixas(A.mover(movido, 1, 5_000)))
         assertEquals(listOf(0, 1, 2, 3), A.faixas(A.aparar(p, 2, inicioMs = 500)))
-        // Tirar o de cima: os outros sobem, sem faixa vazia.
-        assertEquals(listOf(0, 1, 2), A.faixas(A.remover(movido, 0)))
+        // Tirar o de cima: a trilha dele fica, vazia (os outros não sobem).
+        assertEquals(listOf(1, 2, 3), A.faixas(A.remover(movido, 0)))
         // A faixa fica gravada no projeto.
         assertEquals(movido, EdicaoDoProjetoDeVideoDoEstudio.desserializar(EdicaoDoProjetoDeVideoDoEstudio.serializar(movido)))
     }
