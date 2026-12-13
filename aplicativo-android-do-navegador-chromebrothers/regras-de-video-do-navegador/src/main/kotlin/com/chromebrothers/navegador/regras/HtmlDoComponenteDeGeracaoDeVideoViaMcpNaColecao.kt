@@ -152,6 +152,32 @@ button:disabled { opacity: 0.5; }
 <script>
 var MODELO_PADRAO_COMUM = "wan3";
 var LIMITE_REFS = 4;
+var MAX_IMAGENS = LIMITE_REFS, MAX_VIDEOS = 0;
+/** Aviso quando há mais referências do que o modelo escolhido aceita ("" se cabe). */
+function excessoDasRefs(imagens, videos) {
+  if (imagens > MAX_IMAGENS) {
+    if (MAX_IMAGENS === 0) return "Este modelo não aceita imagem de referência: tire as imagens.";
+    return "Este modelo aceita até " + MAX_IMAGENS + (MAX_IMAGENS === 1 ? " imagem" : " imagens") + ": tire " + (imagens - MAX_IMAGENS) + ".";
+  }
+  if (videos > MAX_VIDEOS && MAX_VIDEOS > 0) {
+    return "Este modelo aceita até " + MAX_VIDEOS + (MAX_VIDEOS === 1 ? " vídeo" : " vídeos") + ": tire " + (videos - MAX_VIDEOS) + ".";
+  }
+  return "";
+}
+function atualizarContador() {
+  if (LIMITE_REFS === 0 && !qtdRefs) contRef.textContent = "(este modelo não aceita)";
+  else contRef.textContent = qtdRefs ? "(" + qtdRefs + "/" + LIMITE_REFS + (qtdRefs > 1 ? " · arraste para mudar a ordem" : "") + ")" : "(até " + LIMITE_REFS + ")";
+  document.getElementById("btnGaleria").disabled = qtdRefs >= LIMITE_REFS;
+  document.getElementById("btnBiblioteca").disabled = qtdRefs >= LIMITE_REFS;
+}
+/** Limites que o app devolve ao saber do modelo escolhido. */
+function aplicarLimites(r) {
+  if (!r || !r.ok || typeof r.maxImagens !== "number") return;
+  MAX_IMAGENS = r.maxImagens;
+  MAX_VIDEOS = r.maxVideos || 0;
+  LIMITE_REFS = Math.max(0, typeof r.limite === "number" ? r.limite : (MAX_IMAGENS + MAX_VIDEOS));
+  atualizarContador();
+}
 var NOMES_DOS_MCPS = { higgsfield: "Higgsfield", sjinn: "Sjinn", topview: "Topview", magnific: "Magnific", vivix: "Vivix W1" };
 var cardsPorId = {};
 var vistos = {};
@@ -174,6 +200,12 @@ var qtdVideos = 0;
 var aceitaVideo = false;
 var textoDaDica = "";
 function pintarDica() {
+  var excesso = excessoDasRefs(qtdRefs - qtdVideos, aceitaVideo ? qtdVideos : 0);
+  if (excesso) {
+    dicaVideo.textContent = excesso;
+    dicaVideo.className = "alerta";
+    return;
+  }
   if (qtdVideos > 0 && !aceitaVideo) {
     dicaVideo.textContent = "Este modelo não aceita vídeo de referência. Troque o modelo ou tire os vídeos.";
     dicaVideo.className = "alerta";
@@ -189,6 +221,7 @@ function informarModelo() {
   });
   aceitaVideo = !!(r && r.ok && r.aceitaVideo);
   textoDaDica = (r && r.dica) || "";
+  aplicarLimites(r);
   pintarDica();
 }
 function mcpsMarcados() {
@@ -314,7 +347,6 @@ function pintarRefs(r) {
   var itens = (r && r.itens) || [];
   qtdRefs = itens.length;
   qtdVideos = 0;
-  contRef.textContent = qtdRefs ? "(" + qtdRefs + "/" + LIMITE_REFS + (qtdRefs > 1 ? " · arraste para mudar a ordem" : "") + ")" : "(até " + LIMITE_REFS + ")";
   itens.forEach(function (it, indice) {
     var wrap = document.createElement("div");
     wrap.className = it.video ? "ref video" : "ref";
@@ -345,8 +377,7 @@ function pintarRefs(r) {
     refsEl.appendChild(wrap);
   });
   pintarDica();
-  document.getElementById("btnGaleria").disabled = qtdRefs >= LIMITE_REFS;
-  document.getElementById("btnBiblioteca").disabled = qtdRefs >= LIMITE_REFS;
+  atualizarContador();
 }
 function carregarMcps() {
   var r = ponte(function () { return chromebrothers.listarMcpsGeracaoVideo(); });

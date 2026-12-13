@@ -9,7 +9,8 @@ import com.chromebrothers.navegador.regras.ValidadeDosCatalogosDeModelosDosMcps
  */
 class CatalogosDeModelosDosMcpsGuardadosNoAparelho(context: Context) {
     private val prefs = context.applicationContext
-        .getSharedPreferences("catalogos-de-modelos-dos-mcps", Context.MODE_PRIVATE)
+        // v2: itens com maxImagens/maxVideos (as listas antigas não tinham e são buscadas de novo).
+        .getSharedPreferences("catalogos-de-modelos-dos-mcps-v2", Context.MODE_PRIVATE)
     private val catalogos = linkedMapOf<String, Catalogo>()
 
     inner class Catalogo(val id: String, private val buscar: () -> String) {

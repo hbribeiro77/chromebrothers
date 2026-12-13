@@ -297,6 +297,15 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
             return servico.definirModeloDeVideoAtual(mcps.orEmpty(), modelo.orEmpty())
         }
 
+        /** O componente de imagem avisa MCPs/modelo atuais; devolve `{ok, maxImagens, limite, excesso}`. */
+        @JavascriptInterface
+        fun informarModeloGeracao(mcps: String?, modelo: String?): String {
+            val servico = servicoDeGeracaoDeImagemViaMcp
+                ?: return com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+                    .erro("Geração ainda não está pronta.")
+            return servico.definirModeloDeImagemAtual(mcps.orEmpty(), modelo.orEmpty())
+        }
+
         @JavascriptInterface
         fun escolherImagemGeracao(origem: String?): String {
             val respostas = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp

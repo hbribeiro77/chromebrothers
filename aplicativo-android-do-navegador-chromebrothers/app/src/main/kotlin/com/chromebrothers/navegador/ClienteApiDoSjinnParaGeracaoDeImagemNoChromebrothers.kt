@@ -64,14 +64,14 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
             }
             val lido = ModelosDoSjinnLidosDaDocumentacao.modelo(modeloEfetivo)
             if (lido != null) {
-                val qtdImagens = referenciasLocais.take(PedidoDeGeracaoDeVideoViaMcpNaColecao.LIMITE_DE_REFERENCIAS)
+                val qtdImagens = referenciasLocais.take(com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO)
                     .count { it.first.isNotEmpty() }
                 ModelosDoSjinnLidosDaDocumentacao.validar(lido, qtdImagens, videosLocais.size)
                     ?.let { return ResultadoDaGeracaoMcpHiggsfield.Erro(it) }
             }
             val urlsDeImagem = mutableListOf<String>()
             for ((bytes, nome) in referenciasLocais.take(
-                PedidoDeGeracaoDeVideoViaMcpNaColecao.LIMITE_DE_REFERENCIAS,
+                com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO,
             )) {
                 if (bytes.isEmpty()) continue
                 val url = enviarReferenciaLocal(bytes, nome)
@@ -159,12 +159,12 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
             val lido = ModelosDoSjinnLidosDaDocumentacao.modelo(modeloEfetivo)
             if (lido != null) {
                 val qtd = urlsDeReferencia.size + referenciasLocais.count { it.first.isNotEmpty() }
-                ModelosDoSjinnLidosDaDocumentacao.validar(lido, minOf(qtd, PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS), 0)
+                ModelosDoSjinnLidosDaDocumentacao.validar(lido, minOf(qtd, com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO), 0)
                     ?.let { return ResultadoDaGeracaoMcpHiggsfield.Erro(it) }
             }
             val urls = urlsDeReferencia.toMutableList()
             for ((bytes, nome) in referenciasLocais.take(
-                PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS,
+                com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO,
             )) {
                 if (bytes.isEmpty()) continue
                 val url = enviarReferenciaLocal(bytes, nome)
@@ -180,7 +180,7 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
                 JSONObject(
                     ModelosDoSjinnLidosDaDocumentacao.montar(
                         lido, prompt, proporcao, resolucao, 0,
-                        urls.take(PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS), emptyList(),
+                        urls.take(com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO), emptyList(),
                     ),
                 )
             } else JSONObject()
@@ -189,7 +189,7 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
                 .put("resolution", resolucao)
             if (lido == null && urls.isNotEmpty()) {
                 val arr = JSONArray()
-                urls.take(PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS)
+                urls.take(com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO)
                     .forEach { arr.put(it) }
                 // GPT Image 2.5 docs: image_urls; demais (incl. gpt-image-2): image_list.
                 if (toolType.contains("2.5")) {

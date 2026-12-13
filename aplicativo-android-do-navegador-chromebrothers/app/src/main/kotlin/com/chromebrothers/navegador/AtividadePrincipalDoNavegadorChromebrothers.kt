@@ -638,8 +638,9 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
 
     /** Galeria do gerador de vídeo quando o modelo aceita vídeo: seletor do sistema com fotos e vídeos. */
     private val seletorDeImagensEVideosDeReferenciaDaGeracao = registerForActivityResult(
+        // O máximo é fixado aqui; o que passa das vagas do modelo escolhido é cortado depois.
         ActivityResultContracts.PickMultipleVisualMedia(
-            com.chromebrothers.navegador.regras.PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS,
+            com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO,
         ),
     ) { uris ->
         val painel = painelPedindoImagemDeReferenciaDaGeracao
@@ -799,22 +800,17 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             return
         }
         val tipoDasReferencias = painel.tipoDasReferencias()
-        val vagas = (
-            com.chromebrothers.navegador.regras.PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS -
-                servicoDeGeracaoDeImagemViaMcpDaColecao.quantidadeDeReferencias(tipoDasReferencias)
-            ).coerceAtLeast(0)
-        if (vagas <= 0) {
+        val (vagas, vagasDeVideo) = servicoDeGeracaoDeImagemViaMcpDaColecao.vagasDeReferencia(tipoDasReferencias)
+        if (vagas <= 0 && (!comVideos || vagasDeVideo <= 0)) {
+            val limite = servicoDeGeracaoDeImagemViaMcpDaColecao.limiteAtual(tipoDasReferencias)
             painel.entregarImagemDeReferenciaDaGeracao(
                 erro.erro(
-                    "No máximo ${com.chromebrothers.navegador.regras.PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS} referências.",
+                    if (limite.imagens == 0) "Este modelo não aceita imagem de referência."
+                    else "Este modelo aceita até ${limite.imagens} imagens de referência.",
                 ),
             )
             return
         }
-        val vagasDeVideo = (
-            com.chromebrothers.navegador.regras.ReferenciaDeVideoNaGeracaoMcp.LIMITE_DE_VIDEOS -
-                servicoDeGeracaoDeImagemViaMcpDaColecao.quantidadeDeVideosDeReferencia()
-            ).coerceAtLeast(0)
         ModalDeEscolhaDaBibliotecaParaReferenciaDaGeracao(
             activity = this,
             itens = itens,
@@ -859,10 +855,13 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
 
     private fun acrescentarVariasReferenciasDaGeracao(tipo: String, uris: List<Uri>): String {
         val erro = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
-        val limite = com.chromebrothers.navegador.regras.PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS
-        val vagas = (limite - servicoDeGeracaoDeImagemViaMcpDaColecao.quantidadeDeReferencias(tipo)).coerceAtLeast(0)
+        val vagas = servicoDeGeracaoDeImagemViaMcpDaColecao.vagasDeReferencia(tipo).first
         if (vagas <= 0) {
-            return erro.erro("No máximo $limite referências.")
+            val limite = servicoDeGeracaoDeImagemViaMcpDaColecao.limiteAtual(tipo).imagens
+            return erro.erro(
+                if (limite == 0) "Este modelo não aceita imagem de referência."
+                else "Este modelo aceita até $limite imagens de referência.",
+            )
         }
         var json = erro.erro("Nenhuma imagem escolhida.")
         for (uri in uris.take(vagas)) {

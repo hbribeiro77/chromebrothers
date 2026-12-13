@@ -20,15 +20,33 @@ object ModelosDoSjinnLidosDaDocumentacao {
         val valores: List<String> = emptyList(),
         val minimo: Int? = null,
         val maximo: Int? = null,
+        /** Quantos itens um campo de lista aceita ("Up to 14 ..."); null se a página não diz. */
+        val limite: Int? = null,
     )
 
     data class Modelo(val toolType: String, val nome: String, val campos: Map<String, Campo>) {
         val aceitaImagem: Boolean get() = CAMPOS_DE_IMAGEM.any { it in campos }
         val aceitaVideo: Boolean get() = CAMPOS_DE_VIDEO.any { it in campos }
         val maximoDeImagens: Int
+            get() = limiteDeImagens ?: Int.MAX_VALUE
+
+        /** Imagens que o modelo aceita (null se a página não diz). */
+        val limiteDeImagens: Int?
+            get() {
+                val lista = listOf("image_urls", "image_list", "media_urls").firstOrNull { it in campos }
+                return when {
+                    lista != null -> campos.getValue(lista).limite
+                    "image" in campos -> if (CAMPOS_DE_IMAGEM_FINAL.any { it in campos }) 2 else 1
+                    else -> 0
+                }
+            }
+
+        /** Vídeos que o modelo aceita (null se a página não diz). */
+        val limiteDeVideos: Int?
             get() = when {
-                listOf("image_urls", "image_list", "media_urls").any { it in campos } -> Int.MAX_VALUE
-                "image" in campos -> if (CAMPOS_DE_IMAGEM_FINAL.any { it in campos }) 2 else 1
+                "video_urls" in campos -> campos.getValue("video_urls").limite
+                "media_urls" in campos -> campos.getValue("media_urls").limite
+                "video" in campos -> 1
                 else -> 0
             }
     }
@@ -118,6 +136,11 @@ object ModelosDoSjinnLidosDaDocumentacao {
                     else -> Campo(nome, obrigatorio, numeros.distinct().sorted().map { it.toString() })
                 }
             }
+            nome.endsWith("_urls") || nome.endsWith("_list") -> {
+                val limite = Regex("(?:up to|max(?:imum)?(?: of)?)\\s+(\\d+)", RegexOption.IGNORE_CASE)
+                    .find(textoDoCorpo)?.groupValues?.get(1)?.toIntOrNull()
+                Campo(nome, obrigatorio, limite = limite)
+            }
             else -> Campo(nome, obrigatorio)
         }
     }
@@ -140,9 +163,13 @@ object ModelosDoSjinnLidosDaDocumentacao {
         }
         if (imagens > 0 && !modelo.aceitaImagem) return "O modelo ${modelo.nome} não aceita imagem de referência."
         if (imagens > modelo.maximoDeImagens) {
-            return if (modelo.maximoDeImagens == 1) "O modelo ${modelo.nome} aceita só 1 imagem (o quadro inicial)."
-            else "O modelo ${modelo.nome} aceita só ${modelo.maximoDeImagens} imagens (quadro inicial e final)."
+            return when {
+                "image" in c && modelo.maximoDeImagens == 1 -> "O modelo ${modelo.nome} aceita só 1 imagem (o quadro inicial)."
+                "image" in c -> "O modelo ${modelo.nome} aceita só ${modelo.maximoDeImagens} imagens (quadro inicial e final)."
+                else -> "O modelo ${modelo.nome} aceita só ${modelo.maximoDeImagens} imagens."
+            }
         }
+        modelo.limiteDeVideos?.let { if (videos > it && it > 0) return "O modelo ${modelo.nome} aceita só $it vídeos de referência." }
         if (videos > 0 && !modelo.aceitaVideo) return "O modelo ${modelo.nome} não aceita vídeo de referência."
         if (videos > 1 && "video" in c && "video_urls" !in c && "media_urls" !in c) {
             return "O modelo ${modelo.nome} aceita só 1 vídeo de referência."
@@ -223,9 +250,18 @@ object ModelosDoSjinnLidosDaDocumentacao {
     // ---------- catálogo guardado (JSON da ponte) ----------
 
     /** Lista para o seletor: os modelos fixos do app primeiro, depois os novos lidos da documentação. */
-    fun jsonParaPonte(fixos: List<Pair<String, String>>, novos: List<Modelo>): String {
-        val itens = fixos.map { (id, nome) -> """{"id":"${escapar(id)}","nome":"${escapar(nome)}"}""" } +
-            novos.map { m -> """{"id":"${escapar(m.toolType)}","nome":"${escapar(m.nome)}","esquema":"${escapar(codificar(m.campos))}"}""" }
+    fun jsonParaPonte(
+        fixos: List<Pair<String, String>>,
+        novos: List<Modelo>,
+        limitesDosFixos: Map<String, LimitesDeReferenciaDosModelos.Limite> = emptyMap(),
+    ): String {
+        val itens = fixos.map { (id, nome) ->
+            val l = limitesDosFixos[id]
+            """{"id":"${escapar(id)}","nome":"${escapar(nome)}"""" + LimitesDeReferenciaDosModelos.camposJson(l?.imagens, l?.videos) + "}"
+        } + novos.map { m ->
+            """{"id":"${escapar(m.toolType)}","nome":"${escapar(m.nome)}","esquema":"${escapar(codificar(m.campos))}"""" +
+                LimitesDeReferenciaDosModelos.camposJson(m.limiteDeImagens, m.limiteDeVideos) + "}"
+        }
         return """{"ok":true,"itens":[${itens.joinToString(",")}]}"""
     }
 
@@ -242,7 +278,7 @@ object ModelosDoSjinnLidosDaDocumentacao {
 
     fun lerDoJson(json: String): List<Modelo> {
         val s = "\"((?:[^\"\\\\]|\\\\.)*)\""
-        return Regex("""\{"id":$s,"nome":$s,"esquema":$s\}""").findAll(json).map { m ->
+        return Regex("""\{"id":$s,"nome":$s,"esquema":$s[,}]""").findAll(json).map { m ->
             Modelo(desescapar(m.groupValues[1]), desescapar(m.groupValues[2]), decodificar(desescapar(m.groupValues[3])))
         }.toList()
     }
@@ -250,14 +286,14 @@ object ModelosDoSjinnLidosDaDocumentacao {
     /** `nome/obrigatorio/valores separados por espaço/minimo/maximo`, campos separados por `;`. */
     fun codificar(campos: Map<String, Campo>): String = campos.values.joinToString(";") { c ->
         val valores = c.valores.filter { v -> v.none { it in "/; " } }.joinToString(" ")
-        "${c.nome}/${if (c.obrigatorio) 1 else 0}/$valores/${c.minimo ?: ""}/${c.maximo ?: ""}"
+        "${c.nome}/${if (c.obrigatorio) 1 else 0}/$valores/${c.minimo ?: ""}/${c.maximo ?: ""}/${c.limite ?: ""}"
     }
 
     fun decodificar(texto: String): Map<String, Campo> =
         texto.split(';').mapNotNull { parte ->
             val p = parte.split('/')
             if (p.size < 5 || !p[0].matches(IDENTIFICADOR)) return@mapNotNull null
-            Campo(p[0], p[1] == "1", p[2].split(' ').filter { it.isNotEmpty() }, p[3].toIntOrNull(), p[4].toIntOrNull())
+            Campo(p[0], p[1] == "1", p[2].split(' ').filter { it.isNotEmpty() }, p[3].toIntOrNull(), p[4].toIntOrNull(), p.getOrNull(5)?.toIntOrNull())
         }.associateBy { it.nome }
 
     private fun escapar(s: String): String = buildString {

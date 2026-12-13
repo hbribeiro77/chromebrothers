@@ -14,6 +14,8 @@ object CatalogoDeModelosDoMagnific {
         val proporcoes: List<String> = emptyList(),
         val aceitaVideoDeReferencia: Boolean = false,
         val aceitaImagemDeReferencia: Boolean = false,
+        val maxImagens: Int? = null,
+        val maxVideos: Int? = null,
     )
 
     private val regexCampoLista = Regex("""^ {4}(\w+)\[\d+\]: ?(.*)$""")
@@ -42,7 +44,18 @@ object CatalogoDeModelosDoMagnific {
                     if (m.groupValues[1] == "name") nome = m.groupValues[2].trim().trim('"').ifBlank { slug }
                 }
             }
-            Modelo(slug, nome, duracoes, resolucoes, proporcoes, aceita(bloco, "video"), aceita(bloco, "image"))
+            // Vídeo: `references[]` traz `limit` por tipo. Imagem: só `supportsReferences` (máx. 12 ao todo).
+            val maxImagens = when {
+                bloco.contains("references[") -> LimitesDeReferenciaDosModelos.doMagnific(bloco, "image")
+                Regex("""supportsReferences: true""").containsMatchIn(bloco) -> LimitesDeReferenciaDosModelos.MAXIMO_DO_MAGNIFIC_IMAGEM
+                Regex("""supportsReferences: false""").containsMatchIn(bloco) -> 0
+                else -> null
+            }
+            Modelo(
+                slug, nome, duracoes, resolucoes, proporcoes, aceita(bloco, "video"), aceita(bloco, "image"),
+                maxImagens = maxImagens,
+                maxVideos = LimitesDeReferenciaDosModelos.doMagnific(bloco, "video"),
+            )
         }
     }
 
@@ -65,7 +78,8 @@ object CatalogoDeModelosDoMagnific {
             fun lista(v: List<String>) = v.joinToString(",") { "\"${TextoJsonDoChat.escapar(it)}\"" }
             """{"id":"${TextoJsonDoChat.escapar(m.slug)}","nome":"${TextoJsonDoChat.escapar(m.nome)}",""" +
                 """"duracoes":[${m.duracoes.joinToString(",")}],"resolucoes":[${lista(m.resolucoes)}],""" +
-                """"proporcoes":[${lista(m.proporcoes)}],"aceitaVideo":${m.aceitaVideoDeReferencia},"aceitaImagem":${m.aceitaImagemDeReferencia}}"""
+                """"proporcoes":[${lista(m.proporcoes)}],"aceitaVideo":${m.aceitaVideoDeReferencia},"aceitaImagem":${m.aceitaImagemDeReferencia}""" +
+                LimitesDeReferenciaDosModelos.camposJson(m.maxImagens, m.maxVideos) + "}"
         }
         return """{"ok":true,"itens":[$itens]}"""
     }

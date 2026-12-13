@@ -18,7 +18,9 @@ object ListagemDeModelosDoHiggsfieldNoChat {
     }
 
     fun jsonDosItensParaPonte(bruto: String, idPreferido: String = ""): String {
-        var pares = itensParaSelect(bruto)
+        val itensBrutos = extrairItens(bruto)
+        val limites = itensBrutos.associate { it.id to (it.maxImagens to it.maxVideos) }
+        var pares = itensBrutos.map { Pair(it.id, it.name) }
         val pref = idPreferido.trim()
         if (pref.isNotEmpty()) {
             val comPref = pares.filter { it.first == pref }
@@ -30,7 +32,9 @@ object ListagemDeModelosDoHiggsfieldNoChat {
             }
         }
         val itens = pares.joinToString(",") { (id, nome) ->
-            """{"id":"${TextoJsonDoChat.escapar(id)}","nome":"${TextoJsonDoChat.escapar(nome)}"}"""
+            val (maxImagens, maxVideos) = limites[id] ?: (null to null)
+            """{"id":"${TextoJsonDoChat.escapar(id)}","nome":"${TextoJsonDoChat.escapar(nome)}"""" +
+                LimitesDeReferenciaDosModelos.camposJson(maxImagens, maxVideos) + "}"
         }
         return """{"ok":true,"itens":[$itens]}"""
     }
@@ -59,7 +63,8 @@ object ListagemDeModelosDoHiggsfieldNoChat {
             val nome = TextoJsonDoChat.escapar(item.name)
             val desc = TextoJsonDoChat.escapar(item.description)
             val tipo = TextoJsonDoChat.escapar(item.outputType)
-            """{"id":"${TextoJsonDoChat.escapar(item.id)}","name":"$nome","description":"$desc","output_type":"$tipo"}"""
+            """{"id":"${TextoJsonDoChat.escapar(item.id)}","name":"$nome","description":"$desc","output_type":"$tipo"""" +
+                LimitesDeReferenciaDosModelos.camposJson(item.maxImagens, item.maxVideos) + "}"
         }
         return """{"items":[$corpo]}"""
     }
@@ -133,6 +138,8 @@ object ListagemDeModelosDoHiggsfieldNoChat {
         val name: String,
         val description: String,
         val outputType: String,
+        val maxImagens: Int? = null,
+        val maxVideos: Int? = null,
     )
 
     /**
@@ -152,7 +159,17 @@ object ListagemDeModelosDoHiggsfieldNoChat {
         return objetos.mapNotNull { obj ->
             val id = TextoJsonDoChat.valorDaChave(obj, "id")?.trim().orEmpty()
             if (id.isEmpty()) return@mapNotNull null
+            // Já mesclado (campos nossos) ou bruto do models_explore (descrição de `medias`).
+            val guardadoImagens = Regex(""""maxImagens":(\d+)""").find(obj)?.groupValues?.get(1)?.toIntOrNull()
+            val guardadoVideos = Regex(""""maxVideos":(\d+)""").find(obj)?.groupValues?.get(1)?.toIntOrNull()
+            val lido = if (guardadoImagens != null || guardadoVideos != null) {
+                LimitesDeReferenciaDosModelos.Limite(guardadoImagens, guardadoVideos)
+            } else {
+                LimitesDeReferenciaDosModelos.doHiggsfield(obj)
+            }
             ItemModelo(
+                maxImagens = lido.imagens,
+                maxVideos = lido.videos,
                 id = id,
                 name = TextoJsonDoChat.valorDaChave(obj, "name")?.trim().orEmpty(),
                 description = TextoJsonDoChat.valorDaChave(obj, "description")?.trim().orEmpty(),

@@ -36,6 +36,8 @@ button:disabled { opacity: 0.5; }
 .ref.em-exibicao img { outline: 2px solid #f5c518; outline-offset: 1px; }
 .ref button { position: absolute; top: 1px; right: 1px; min-height: 22px; padding: 0 6px; font-size: 12px; line-height: 1; }
 #contRef { font-size: 12px; color: #4a4f57; }
+#dicaRefs { font-size: 12px; color: #4a4f57; }
+#dicaRefs.alerta { color: #b00020; }
 #status { min-height: 18px; font-size: 13px; color: #4a4f57; }
 #status.erro { color: #b00020; }
 #grade { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: start; }
@@ -81,6 +83,7 @@ button:disabled { opacity: 0.5; }
 </label>
 <div class="bloco-ref">
 <div class="titulo">Referências <span id="contRef"></span></div>
+<div id="dicaRefs"></div>
 <div id="refs"></div>
 <div class="linha">
 <button type="button" id="btnGaleria">Galeria</button>
@@ -129,6 +132,46 @@ var MODELO_PADRAO = "nano_banana_2_1";
 /** Com mais de um MCP, os ids são de família (iguais em todos os MCPs marcados). */
 var MODELO_PADRAO_COMUM = "nano-banana-2-1";
 var LIMITE_REFS = 4;
+var MAX_IMAGENS = LIMITE_REFS, MAX_VIDEOS = 0;
+/** Aviso quando há mais referências do que o modelo escolhido aceita ("" se cabe). */
+function excessoDasRefs(imagens, videos) {
+  if (imagens > MAX_IMAGENS) {
+    if (MAX_IMAGENS === 0) return "Este modelo não aceita imagem de referência: tire as imagens.";
+    return "Este modelo aceita até " + MAX_IMAGENS + (MAX_IMAGENS === 1 ? " imagem" : " imagens") + ": tire " + (imagens - MAX_IMAGENS) + ".";
+  }
+  if (videos > MAX_VIDEOS && MAX_VIDEOS > 0) {
+    return "Este modelo aceita até " + MAX_VIDEOS + (MAX_VIDEOS === 1 ? " vídeo" : " vídeos") + ": tire " + (videos - MAX_VIDEOS) + ".";
+  }
+  return "";
+}
+function atualizarContador() {
+  if (LIMITE_REFS === 0 && !qtdRefs) contRef.textContent = "(este modelo não aceita)";
+  else contRef.textContent = qtdRefs ? "(" + qtdRefs + "/" + LIMITE_REFS + (qtdRefs > 1 ? " · arraste para mudar a ordem" : "") + ")" : "(até " + LIMITE_REFS + ")";
+  document.getElementById("btnGaleria").disabled = qtdRefs >= LIMITE_REFS;
+  document.getElementById("btnBiblioteca").disabled = qtdRefs >= LIMITE_REFS;
+}
+/** Limites que o app devolve ao saber do modelo escolhido. */
+function aplicarLimites(r) {
+  if (!r || !r.ok || typeof r.maxImagens !== "number") return;
+  MAX_IMAGENS = r.maxImagens;
+  MAX_VIDEOS = r.maxVideos || 0;
+  LIMITE_REFS = Math.max(0, typeof r.limite === "number" ? r.limite : (MAX_IMAGENS + MAX_VIDEOS));
+  atualizarContador();
+}
+function pintarDicaDasRefs() {
+  var el = document.getElementById("dicaRefs");
+  var excesso = excessoDasRefs(qtdRefs, 0);
+  el.textContent = excesso;
+  el.className = excesso ? "alerta" : "";
+}
+function informarModelo() {
+  var r = ponte(function () {
+    if (!chromebrothers.informarModeloGeracao) return JSON.stringify({ ok: false });
+    return chromebrothers.informarModeloGeracao(mcpsMarcados().join(","), selModelo.value || "");
+  });
+  aplicarLimites(r);
+  pintarDicaDasRefs();
+}
 var NOMES_DOS_MCPS = { higgsfield: "Higgsfield", sjinn: "Sjinn", magnific: "Magnific" };
 var mcpsEl = document.getElementById("mcps");
 var cardsPorId = {};
@@ -260,7 +303,6 @@ function pintarRefs(r) {
   urisDasRefs = [];
   var itens = (r && r.itens) || [];
   qtdRefs = itens.length;
-  contRef.textContent = qtdRefs ? "(" + qtdRefs + "/" + LIMITE_REFS + (qtdRefs > 1 ? " · arraste para mudar a ordem" : "") + ")" : "(até " + LIMITE_REFS + ")";
   itens.forEach(function (it, indice) {
     var wrap = document.createElement("div");
     wrap.className = "ref";
@@ -283,8 +325,8 @@ function pintarRefs(r) {
     wrap.appendChild(x);
     refsEl.appendChild(wrap);
   });
-  document.getElementById("btnGaleria").disabled = qtdRefs >= LIMITE_REFS;
-  document.getElementById("btnBiblioteca").disabled = qtdRefs >= LIMITE_REFS;
+  atualizarContador();
+  pintarDicaDasRefs();
 }
 
 function carregarMcps() {
@@ -342,6 +384,7 @@ function atualizarModelos() {
       for (var i = 0; i < selModelo.options.length; i++) {
         if (selModelo.options[i].value === anterior) { selModelo.selectedIndex = i; break; }
       }
+      informarModelo();
       btn.disabled = false;
       btn.textContent = "↻ Atualizar modelos";
       if (!r.ok) mostrar(r.erro || "Falha ao atualizar a lista.", true);
@@ -373,6 +416,7 @@ function carregarModelos() {
   preencher(selModelo, r.itens);
   selecionarModeloPadrao(anterior);
   mostrar(mcps.length > 1 ? "Só aparecem os modelos que existem em todos os MCPs marcados." : "");
+  informarModelo();
 }
 
 function aplicarImagem(r) {
@@ -826,6 +870,7 @@ pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });
 document.getElementById("btnLimpar").addEventListener("click", limpar);
+selModelo.addEventListener("change", informarModelo);
 document.getElementById("btnAtualizarModelos").addEventListener("click", atualizarModelos);
 btn.addEventListener("click", gerar);
 setInterval(atualizarTemposDosCards, 30000);

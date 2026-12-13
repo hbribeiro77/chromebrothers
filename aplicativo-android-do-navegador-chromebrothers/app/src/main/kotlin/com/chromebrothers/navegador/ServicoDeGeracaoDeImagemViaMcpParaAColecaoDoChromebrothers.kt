@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import com.chromebrothers.navegador.regras.AjusteDoPedidoAoModeloDoMagnific
 import com.chromebrothers.navegador.regras.CardDoPedidoDeVideoViaMcp
+import com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos
 import com.chromebrothers.navegador.regras.ModelosDoSjinnLidosDaDocumentacao
 import com.chromebrothers.navegador.regras.CatalogoDeModelosDeVideoDoSjinnNaColecao
 import com.chromebrothers.navegador.regras.CatalogoDeModelosDeImagemDoSjinnNaColecao
@@ -94,14 +95,83 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     @Volatile private var mcpsDoVideoAtual: List<String> = emptyList()
     @Volatile private var modeloDoVideoAtual: String = ""
 
-    /** Guarda a seleção do componente de vídeo e diz se ela aceita vídeo de referência. */
+    @Volatile private var mcpsDaImagemAtual: List<String> = emptyList()
+    @Volatile private var modeloDaImagemAtual: String = ""
+
+    /** Guarda a seleção do componente de vídeo e diz se ela aceita vídeo de referência e quantas referências. */
     fun definirModeloDeVideoAtual(mcpsCsv: String, modelo: String): String {
         val mcps = mcpsCsv.split(',', ' ').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
         mcpsDoVideoAtual = mcps
         modeloDoVideoAtual = modelo.trim()
+        garantirLimitesLidos(ReceitaDeGeracaoMcp.TIPO_VIDEO, mcps)
         val aceita = ReferenciaDeVideoNaGeracaoMcp.aceitaEmTodos(mcps, modelo)
-        val dica = ReferenciaDeVideoNaGeracaoMcp.dica(mcps, modelo)
-        return org.json.JSONObject().put("ok", true).put("aceitaVideo", aceita).put("dica", dica).toString()
+        val limite = limiteAtual(ReceitaDeGeracaoMcp.TIPO_VIDEO)
+        val dica = ReferenciaDeVideoNaGeracaoMcp.dica(mcps, modelo, limite.videos)
+        return jsonDoLimite(ReceitaDeGeracaoMcp.TIPO_VIDEO, limite).put("aceitaVideo", aceita).put("dica", dica).toString()
+    }
+
+    /** O componente de imagem avisa MCPs/modelo atuais; devolve quantas referências cabem. */
+    fun definirModeloDeImagemAtual(mcpsCsv: String, modelo: String): String {
+        val mcps = mcpsCsv.split(',', ' ').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        mcpsDaImagemAtual = mcps
+        modeloDaImagemAtual = modelo.trim()
+        garantirLimitesLidos(ReceitaDeGeracaoMcp.TIPO_IMAGEM, mcps)
+        return jsonDoLimite(ReceitaDeGeracaoMcp.TIPO_IMAGEM, limiteAtual(ReceitaDeGeracaoMcp.TIPO_IMAGEM)).toString()
+    }
+
+    private fun jsonDoLimite(tipo: String, limite: LimitesDeReferenciaDosModelos.Efetivo): org.json.JSONObject {
+        val (imagens, videos) = synchronized(trava) {
+            val refs = referencias(tipo)
+            refs.count { !it.ehVideo } to refs.count { it.ehVideo }
+        }
+        return org.json.JSONObject().put("ok", true)
+            .put("maxImagens", limite.imagens)
+            .put("maxVideos", limite.videos)
+            .put("limite", limite.total)
+            .put("excesso", LimitesDeReferenciaDosModelos.excesso(limite, imagens, videos) ?: "")
+    }
+
+    /** Chave do registro de limites: o mesmo MCP tem listas diferentes de imagem e de vídeo. */
+    private fun chaveDoLimite(tipo: String, mcp: String) = "$tipo:${mcp.trim().lowercase()}"
+
+    /** Lê (do guardado, ou da rede se nunca buscou) a lista de cada MCP marcado. Fora da thread principal. */
+    private fun garantirLimitesLidos(tipo: String, mcps: List<String>) {
+        mcps.filterNot { LimitesDeReferenciaDosModelos.conhecido(chaveDoLimite(tipo, it)) }.forEach { mcp ->
+            runCatching {
+                if (tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO) listarModelosDeVideoDeUmMcp(mcp) else listarModelosJson(mcp)
+            }
+        }
+    }
+
+    /** Quantas imagens/vídeos o modelo escolhido agora no gerador [tipo] aceita. */
+    fun limiteAtual(tipo: String): LimitesDeReferenciaDosModelos.Efetivo =
+        if (tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO) {
+            limiteDe(tipo, mcpsDoVideoAtual, modeloDoVideoAtual)
+        } else {
+            limiteDe(tipo, mcpsDaImagemAtual, modeloDaImagemAtual)
+        }
+
+    private fun limiteDe(tipo: String, mcps: List<String>, modelo: String): LimitesDeReferenciaDosModelos.Efetivo {
+        val ehVideo = tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO
+        return LimitesDeReferenciaDosModelos.efetivo(
+            mcps = mcps.map { chaveDoLimite(tipo, it) },
+            modelo = modelo,
+            idNoMcp = { chave, m ->
+                val mcp = chave.substringAfter(':')
+                if (ehVideo) modeloLocalParaMcp(m, mcp) else EquivalenciaDeModelosDeImagemEntreMcps.idParaMcp(m, mcp)
+            },
+            aceitaVideo = ehVideo && (mcps.isEmpty() || ReferenciaDeVideoNaGeracaoMcp.aceitaEmTodos(mcps, modelo)),
+        )
+    }
+
+    /** Vagas que ainda cabem no gerador [tipo] (imagens, vídeos). */
+    fun vagasDeReferencia(tipo: String): Pair<Int, Int> {
+        val limite = limiteAtual(tipo)
+        return synchronized(trava) {
+            val refs = referencias(tipo)
+            (limite.imagens - refs.count { !it.ehVideo }).coerceAtLeast(0) to
+                (limite.videos - refs.count { it.ehVideo }).coerceAtLeast(0)
+        }
     }
 
     fun aceitaVideoNoModeloAtual(): Boolean =
@@ -112,16 +182,12 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         synchronized(trava) {
             // Vídeo de referência só existe no gerador de vídeo.
             val referencias = referencias(ReceitaDeGeracaoMcp.TIPO_VIDEO)
-            if (referencias.size >= PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS) {
+            val limite = limiteAtual(ReceitaDeGeracaoMcp.TIPO_VIDEO)
+            if (referencias.count { it.ehVideo } >= limite.videos) {
                 runCatching { video.delete() }
                 return RespostaJsonDaPonteDeGeracaoMcp.erro(
-                    "No máximo ${PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS} referências.",
-                )
-            }
-            if (referencias.count { it.ehVideo } >= ReferenciaDeVideoNaGeracaoMcp.LIMITE_DE_VIDEOS) {
-                runCatching { video.delete() }
-                return RespostaJsonDaPonteDeGeracaoMcp.erro(
-                    "No máximo ${ReferenciaDeVideoNaGeracaoMcp.LIMITE_DE_VIDEOS} vídeos de referência.",
+                    if (limite.videos == 0) "Este modelo não aceita vídeo de referência."
+                    else "Este modelo aceita até ${limite.videos} ${if (limite.videos == 1) "vídeo" else "vídeos"} de referência.",
                 )
             }
             referencias += Referencia(quadroJpeg, nome.ifBlank { video.name }, "video/mp4", video, duracaoMs)
@@ -154,7 +220,12 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         return listarModelosDeVideoDeUmMcp(ids.first())
     }
 
-    private fun listarModelosDeVideoDeUmMcp(id: String): String {
+    private fun listarModelosDeVideoDeUmMcp(id: String): String =
+        listaDeVideoDeUmMcp(id).also {
+            LimitesDeReferenciaDosModelos.registrar(chaveDoLimite(ReceitaDeGeracaoMcp.TIPO_VIDEO, id), it)
+        }
+
+    private fun listaDeVideoDeUmMcp(id: String): String {
         if (id !in PedidoDeGeracaoDeVideoViaMcpNaColecao.MCPS_CONHECIDOS) {
             return RespostaJsonDaPonteDeGeracaoMcp.erro("MCP não suportado: $id")
         }
@@ -208,13 +279,19 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         val indice = clienteSjinn.baixarPaginaDaDocumentacao(ModelosDoSjinnLidosDaDocumentacao.URL_DO_INDICE)
         val ferramentas = ModelosDoSjinnLidosDaDocumentacao.ferramentas(indice, tipo)
         if (ferramentas.isEmpty()) error("Não achei a lista de modelos na documentação do Sjinn.")
-        val novos = ferramentas.filter { it.toolType !in conhecidos }.mapNotNull { f ->
+        // Página de cada modelo: campos dos novos e quantas referências cada um (fixos inclusive) aceita.
+        val lidos = ferramentas.mapNotNull { f ->
             runCatching {
                 val pagina = clienteSjinn.baixarPaginaDaDocumentacao(ModelosDoSjinnLidosDaDocumentacao.URL_DO_SITE + f.caminho)
                 ModelosDoSjinnLidosDaDocumentacao.Modelo(f.toolType, f.nome, ModelosDoSjinnLidosDaDocumentacao.campos(pagina))
             }.getOrNull()?.takeIf { "prompt" in it.campos }
-        }
-        ModelosDoSjinnLidosDaDocumentacao.jsonParaPonte(fixos, novos)
+        }.associateBy { it.toolType }
+        val novos = lidos.values.filter { it.toolType !in conhecidos }
+        val limitesDosFixos = fixos.mapNotNull { (id, _) ->
+            val toolType = if (ehVideo) CatalogoDeModelosDeVideoDoSjinnNaColecao.toolTypeDe(id) else CatalogoDeModelosDeImagemDoSjinnNaColecao.toolTypeDe(id)
+            lidos[toolType]?.let { m -> id to LimitesDeReferenciaDosModelos.Limite(m.limiteDeImagens, m.limiteDeVideos) }
+        }.toMap()
+        ModelosDoSjinnLidosDaDocumentacao.jsonParaPonte(fixos, novos, limitesDosFixos)
             .also(ModelosDoSjinnLidosDaDocumentacao::registrar)
     } catch (e: Exception) {
         RespostaJsonDaPonteDeGeracaoMcp.erro(e.message ?: "Falha ao ler a lista de modelos do Sjinn.")
@@ -244,6 +321,12 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             return EquivalenciaDeModelosDeImagemEntreMcps.jsonDaIntersecao(ids)
         }
         val id = ids.firstOrNull() ?: PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_HIGGSFIELD
+        return listaDeImagemDeUmMcp(id).also {
+            LimitesDeReferenciaDosModelos.registrar(chaveDoLimite(ReceitaDeGeracaoMcp.TIPO_IMAGEM, id), it)
+        }
+    }
+
+    private fun listaDeImagemDeUmMcp(id: String): String {
         if (id !in PedidoDeGeracaoDeImagemViaMcpNaColecao.MCPS_CONHECIDOS) {
             return RespostaJsonDaPonteDeGeracaoMcp.erro("MCP não suportado: $id")
         }
@@ -395,13 +478,15 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         return org.json.JSONObject().put("ok", true).put("mensagem", mensagem).put("falhou", falhou).toString()
     }
 
-    /** Acrescenta uma referência (máx. 4) ao gerador [tipo]. Devolve JSON `{ok, itens, quantidade}` ou erro. */
+    /** Acrescenta uma imagem de referência (até o limite do modelo escolhido) ao gerador [tipo]. Devolve JSON `{ok, itens, quantidade}` ou erro. */
     fun adicionarReferencia(tipo: String, bytes: ByteArray, nome: String, mime: String): String {
         synchronized(trava) {
             val referencias = referencias(tipo)
-            if (referencias.size >= PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS) {
+            val limite = limiteAtual(tipo)
+            if (referencias.count { !it.ehVideo } >= limite.imagens) {
                 return RespostaJsonDaPonteDeGeracaoMcp.erro(
-                    "No máximo ${PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS} referências.",
+                    if (limite.imagens == 0) "Este modelo não aceita imagem de referência."
+                    else "Este modelo aceita até ${limite.imagens} ${if (limite.imagens == 1) "imagem" else "imagens"} de referência.",
                 )
             }
             referencias += Referencia(
@@ -559,6 +644,11 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             return RespostaJsonDaPonteDeGeracaoMcp.erro(
                 "Escolha a imagem de referência antes de gerar (vídeos só valem no gerador de vídeo).",
             )
+        }
+        if (pedido.temReferencia) {
+            val limite = limiteDe(ReceitaDeGeracaoMcp.TIPO_IMAGEM, pedido.mcps, pedido.modelo)
+            LimitesDeReferenciaDosModelos.excesso(limite, refs.size, 0)
+                ?.let { return RespostaJsonDaPonteDeGeracaoMcp.erro(it) }
         }
         val listaRefs = if (pedido.temReferencia) refs.map { it.bytes to it.nome } else emptyList()
         val receita = receitaExistente ?: criarReceita(
@@ -851,11 +941,15 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             return RespostaJsonDaPonteDeGeracaoMcp.erro("Um vídeo de referência sumiu do aparelho. Tire e escolha de novo.")
         }
         val modelosLocais = pedido.mcps.associateWith { modeloLocalParaMcp(pedido.modelo, it) }
+        val limite = limiteDe(ReceitaDeGeracaoMcp.TIPO_VIDEO, pedido.mcps, pedido.modelo)
         ReferenciaDeVideoNaGeracaoMcp.validar(
             refsUsadas.filter { it.ehVideo }.map { it.duracaoMs },
             pedido.mcps,
             pedido.modelo,
+            limite.videos.coerceAtLeast(1),
         )?.let { return RespostaJsonDaPonteDeGeracaoMcp.erro(it) }
+        LimitesDeReferenciaDosModelos.excesso(limite.copy(videos = Int.MAX_VALUE), imagens.size, 0)
+            ?.let { return RespostaJsonDaPonteDeGeracaoMcp.erro(it) }
         // Metadados da biblioteca: imagens + um quadro de cada vídeo de referência.
         val listaRefs = refsUsadas.map { it.bytes to it.nome }
         val receita = receitaExistente ?: criarReceita(ReceitaDeGeracaoMcp.TIPO_VIDEO, pedidoJson, refsUsadas)
@@ -1259,7 +1353,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             val referencias = referencias(tipo)
             referencias.forEach(::apagarArquivoDoSlot)
             referencias.clear()
-            referencias += usadas.take(PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS)
+            referencias += usadas.take(LimitesDeReferenciaDosModelos.TETO)
             jsonDasReferenciasLocked(tipo)
         }
         return org.json.JSONObject()

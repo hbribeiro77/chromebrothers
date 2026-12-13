@@ -116,12 +116,19 @@ object ReferenciaDeVideoNaGeracaoMcp {
     }
 
     /** Valida os vídeos antes de gastar crédito. [duracoesMs] na ordem das referências. */
-    fun validar(duracoesMs: List<Long>, mcps: List<String>, modelo: String): String? {
+    fun validar(
+        duracoesMs: List<Long>,
+        mcps: List<String>,
+        modelo: String,
+        limiteDeVideos: Int = LIMITE_DE_VIDEOS,
+    ): String? {
         if (duracoesMs.isEmpty()) return null
         if (!aceitaEmTodos(mcps, modelo)) {
-            return "Este modelo não aceita vídeo de referência. Use $MODELOS_ACEITOS_TEXTO, ou tire os vídeos."
+            return "Este modelo não aceita vídeo de referência. Escolha outro modelo ou tire os vídeos."
         }
-        if (duracoesMs.size > LIMITE_DE_VIDEOS) return "No máximo $LIMITE_DE_VIDEOS vídeos de referência."
+        if (duracoesMs.size > limiteDeVideos) {
+            return "Este modelo aceita até $limiteDeVideos ${if (limiteDeVideos == 1) "vídeo" else "vídeos"} de referência."
+        }
         val (minimoMs, cadaMaxMs, totalMaxMs) = limitesComuns(mcps, modelo)
         if (minimoMs > 0 && duracoesMs.any { it in 1 until minimoMs }) {
             return "Cada vídeo de referência precisa ter pelo menos ${minimoMs / 1000} s."
@@ -148,12 +155,12 @@ object ReferenciaDeVideoNaGeracaoMcp {
     }
 
     /** Dica curta para o componente sob as referências. */
-    fun dica(mcps: List<String>, modelo: String): String =
+    fun dica(mcps: List<String>, modelo: String, limiteDeVideos: Int = LIMITE_DE_VIDEOS): String =
         if (aceitaEmTodos(mcps, modelo)) {
             val total = limitesComuns(mcps, modelo).totalMaxMs / 1000
-            "Aceita vídeo de referência (até $LIMITE_DE_VIDEOS, total ≤ $total s)."
+            "Aceita vídeo de referência (até $limiteDeVideos, total ≤ $total s)."
         } else {
-            "Vídeo de referência: só em $MODELOS_ACEITOS_TEXTO."
+            "Este modelo não aceita vídeo de referência."
         }
 
     fun duracaoCurta(ms: Long): String {
