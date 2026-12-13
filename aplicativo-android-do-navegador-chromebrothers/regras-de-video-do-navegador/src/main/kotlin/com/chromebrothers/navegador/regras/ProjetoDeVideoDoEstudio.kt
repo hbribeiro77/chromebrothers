@@ -39,6 +39,8 @@ enum class ProporcaoDoVideoDoEstudio(val rotulo: String, val razao: Float?) {
 data class ProjetoDeVideoDoEstudio(
     val clipes: List<ClipeDoProjetoDeVideo> = emptyList(),
     val proporcao: ProporcaoDoVideoDoEstudio = ProporcaoDoVideoDoEstudio.ORIGINAL,
+    /** Faixa de áudio: blocos independentes dos clipes (ver [EdicaoDosAudiosDoProjetoDeVideo]). */
+    val audios: List<AudioDoProjetoDeVideo> = emptyList(),
 )
 
 object EdicaoDoProjetoDeVideoDoEstudio {
@@ -176,6 +178,14 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                 ).joinToString("\t") { cod(it.toString()) },
             )
         }
+        p.audios.forEach { a ->
+            appendLine(
+                listOf(
+                    "audio", a.id, a.uri, a.titulo, a.duracaoDaFonteMs, a.inicioMs, a.fimMs,
+                    a.posicaoMs, a.velocidade, a.volume, a.idDoClipe,
+                ).joinToString("\t") { cod(it.toString()) },
+            )
+        }
     }
 
     fun desserializar(texto: String): ProjetoDeVideoDoEstudio? {
@@ -183,6 +193,7 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         if (linhas.firstOrNull() != VERSAO) return null
         var proporcao = ProporcaoDoVideoDoEstudio.ORIGINAL
         val clipes = mutableListOf<ClipeDoProjetoDeVideo>()
+        val audios = mutableListOf<AudioDoProjetoDeVideo>()
         linhas.drop(1).forEach { linha ->
             val campos = linha.split('\t').map { dec(it) }
             when (campos.firstOrNull()) {
@@ -207,9 +218,26 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                     }.getOrNull()
                     if (clipe != null) clipes += clipe
                 }
+                "audio" -> {
+                    if (campos.size < 11) return@forEach
+                    runCatching {
+                        AudioDoProjetoDeVideo(
+                            id = campos[1],
+                            uri = campos[2],
+                            titulo = campos[3],
+                            duracaoDaFonteMs = campos[4].toLong(),
+                            inicioMs = campos[5].toLong(),
+                            fimMs = campos[6].toLong(),
+                            posicaoMs = campos[7].toLong(),
+                            velocidade = campos[8].toFloat(),
+                            volume = campos[9].toFloat(),
+                            idDoClipe = campos[10],
+                        )
+                    }.getOrNull()?.let { audios += it }
+                }
             }
         }
-        return ProjetoDeVideoDoEstudio(clipes, proporcao)
+        return ProjetoDeVideoDoEstudio(clipes, proporcao, audios)
     }
 
     private fun cod(s: String) = URLEncoder.encode(s, "UTF-8")

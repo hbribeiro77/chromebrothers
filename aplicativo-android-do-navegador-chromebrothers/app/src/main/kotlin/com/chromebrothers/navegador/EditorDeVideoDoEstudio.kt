@@ -32,7 +32,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.CompositionPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.chromebrothers.navegador.regras.AudioDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.ClipeDoProjetoDeVideo
+import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.MovimentoDaMidiaGeradaParaAGaleria
 import com.chromebrothers.navegador.regras.OrigemDaMidiaNaBibliotecaDoNavegador
@@ -70,6 +72,7 @@ class EditorDeVideoDoEstudio(
     private val principal = Handler(Looper.getMainLooper())
     private val trabalho = Executors.newSingleThreadExecutor()
     private val E = EdicaoDoProjetoDeVideoDoEstudio
+    private val EA = EdicaoDosAudiosDoProjetoDeVideo
 
     private var idDoProjeto: String? = null
     private var projeto = ProjetoDeVideoDoEstudio()
@@ -99,6 +102,10 @@ class EditorDeVideoDoEstudio(
     private val tempo = TextView(activity)
     private val linha = LinhaDoTempoDoEditorDeVideo(activity)
     private val ferramentasQuePrecisamDeClipe = mutableListOf<View>()
+    /** Fileiras de ferramentas: a dos clipes some quando um bloco de áudio está selecionado. */
+    private var fileiraDosClipes: View? = null
+    private var fileiraDoAudio: View? = null
+    private var botaoJuntarAudio: View? = null
 
     init {
         montar()
@@ -130,6 +137,28 @@ class EditorDeVideoDoEstudio(
                 val depois = projeto
                 projeto = antes
                 aplicar(depois, posicaoMs = linha.posicaoMs)
+            }
+
+            override fun aoSelecionarAudio(indice: Int?) = atualizarFerramentas()
+
+            override fun aoMoverAudio(indice: Int, posicaoMs: Long): ProjetoDeVideoDoEstudio {
+                if (aparandoDesde == null) aparandoDesde = projeto
+                projeto = EA.mover(projeto, indice, posicaoMs)
+                return projeto
+            }
+
+            override fun aoApararAudio(indice: Int, inicioMs: Long?, fimMs: Long?): ProjetoDeVideoDoEstudio {
+                if (aparandoDesde == null) aparandoDesde = projeto
+                projeto = EA.aparar(projeto, indice, inicioMs, fimMs)
+                return projeto
+            }
+
+            override fun aoTerminarDeMexerNoAudio(indice: Int) {
+                val antes = aparandoDesde ?: return
+                aparandoDesde = null
+                val depois = projeto
+                projeto = antes
+                aplicar(depois, posicaoMs = linha.posicaoMs, audio = indice)
             }
         }
     }
@@ -351,17 +380,23 @@ class EditorDeVideoDoEstudio(
     // ---- projeto ----
 
     /** Toda mudança passa por aqui: desfazer, prévia, linha do tempo e gravação. */
-    private fun aplicar(novo: ProjetoDeVideoDoEstudio, posicaoMs: Long = linha.posicaoMs, selecionar: Int? = linha.selecionado) {
+    private fun aplicar(
+        novo: ProjetoDeVideoDoEstudio,
+        posicaoMs: Long = linha.posicaoMs,
+        selecionar: Int? = linha.selecionado,
+        audio: Int? = linha.audioSelecionado,
+    ) {
         if (novo == projeto) return
         desfazer.addLast(projeto)
         while (desfazer.size > 60) desfazer.removeFirst()
         refazer.clear()
-        trocarProjeto(novo, posicaoMs, selecionar)
+        trocarProjeto(novo, posicaoMs, selecionar, audio)
     }
 
-    private fun trocarProjeto(novo: ProjetoDeVideoDoEstudio, posicaoMs: Long, selecionar: Int?) {
+    private fun trocarProjeto(novo: ProjetoDeVideoDoEstudio, posicaoMs: Long, selecionar: Int?, audio: Int? = null) {
         projeto = novo
         linha.projeto = novo
+        linha.audioSelecionado = audio?.takeIf { it in novo.audios.indices && selecionar == null }
         linha.selecionado = selecionar?.takeIf { it in novo.clipes.indices }
         linha.definirPosicao(posicaoMs)
         reconstruirPrevia(linha.posicaoMs)
@@ -372,13 +407,13 @@ class EditorDeVideoDoEstudio(
     private fun desfazer() {
         val anterior = desfazer.removeLastOrNull() ?: return
         refazer.addLast(projeto)
-        trocarProjeto(anterior, linha.posicaoMs, linha.selecionado)
+        trocarProjeto(anterior, linha.posicaoMs, linha.selecionado, linha.audioSelecionado)
     }
 
     private fun refazer() {
         val proximo = refazer.removeLastOrNull() ?: return
         desfazer.addLast(projeto)
-        trocarProjeto(proximo, linha.posicaoMs, linha.selecionado)
+        trocarProjeto(proximo, linha.posicaoMs, linha.selecionado, linha.audioSelecionado)
     }
 
     private fun reconstruirPrevia(posicaoMs: Long) {
@@ -714,11 +749,15 @@ class EditorDeVideoDoEstudio(
     }
 
     fun indicarSoltura(xNaTela: Float, yNaTela: Float) {
-        linha.marcaDeInsercao = if (aceitaSoltarEm(xNaTela, yNaTela)) indiceParaSoltar(xNaTela, yNaTela) else null
+        val aceita = aceitaSoltarEm(xNaTela, yNaTela)
+        val naFaixaDeAudio = if (aceita) linha.msNaFaixaDeAudio(xNaTela, yNaTela) else null
+        linha.marcaDeAudioMs = naFaixaDeAudio
+        linha.marcaDeInsercao = if (aceita && naFaixaDeAudio == null) indiceParaSoltar(xNaTela, yNaTela) else null
     }
 
     fun limparIndicacaoDeSoltura() {
         linha.marcaDeInsercao = null
+        linha.marcaDeAudioMs = null
     }
 
     fun soltar(ehImagem: Boolean, caminhoLocal: String, titulo: String, xNaTela: Float, yNaTela: Float): Boolean {
@@ -729,6 +768,13 @@ class EditorDeVideoDoEstudio(
     /** Como [soltar], com a uri da fonte (vídeo da galeria fica no content://, sem cópia). */
     fun soltarUri(ehImagem: Boolean, uri: String, titulo: String, xNaTela: Float, yNaTela: Float): Boolean {
         if (!aceitaSoltarEm(xNaTela, yNaTela) || uri.isBlank()) return false
+        // Vídeo solto na faixa de áudio: entra só o som dele, a partir do ponto.
+        val naFaixaDeAudio = linha.msNaFaixaDeAudio(xNaTela, yNaTela)
+        if (!ehImagem && naFaixaDeAudio != null) {
+            limparIndicacaoDeSoltura()
+            adicionarAudio(uri, titulo, naFaixaDeAudio)
+            return true
+        }
         val indice = indiceParaSoltar(xNaTela, yNaTela)
         limparIndicacaoDeSoltura()
         adicionarClipe(Candidato(uri, titulo, null, ehImagem), indice)
@@ -972,6 +1018,10 @@ class EditorDeVideoDoEstudio(
             it.isEnabled = tem
             it.alpha = if (tem) 1f else 0.35f
         }
+        val audio = linha.audioSelecionado
+        fileiraDosClipes?.visibility = if (audio == null) View.VISIBLE else View.GONE
+        fileiraDoAudio?.visibility = if (audio == null) View.GONE else View.VISIBLE
+        botaoJuntarAudio?.visibility = if (audio != null && EA.podeJuntar(projeto, audio)) View.VISIBLE else View.GONE
     }
 
     private fun atualizarTempo() {
@@ -1030,6 +1080,7 @@ class EditorDeVideoDoEstudio(
             setPadding(dp(12), dp(6), dp(12), dp(10))
         }
         ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_adicionar)) { escolherClipe() })
+        ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_adicionar_audio)) { escolherAudioDoAparelho() })
         fun ferramenta(rotulo: Int, acao: (View) -> Unit) {
             val b = botaoDeTexto(activity.getString(rotulo), aoToque = acao)
             ferramentasQuePrecisamDeClipe += b
@@ -1046,6 +1097,7 @@ class EditorDeVideoDoEstudio(
             }
             aplicar(E.alternarAudio(projeto, i), selecionar = i)
         }
+        ferramenta(R.string.estudio_separar_audio) { separarAudio() }
         ferramenta(R.string.estudio_duplicar) {
             val i = alvo() ?: return@ferramenta
             val novo = E.duplicar(projeto, i, novoIdDeClipe())
@@ -1068,10 +1120,146 @@ class EditorDeVideoDoEstudio(
             val novo = E.remover(projeto, i)
             aplicar(novo, posicaoMs = E.inicioNaLinhaMs(novo, i), selecionar = null)
         }
-        vista.addView(HorizontalScrollView(activity).apply {
+        val rolagemDosClipes = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
             addView(ferramentas)
-        })
+        }
+        fileiraDosClipes = rolagemDosClipes
+        vista.addView(rolagemDosClipes)
+        vista.addView(montarFerramentasDoAudio().also { fileiraDoAudio = it })
+    }
+
+    // ---- faixa de áudio ----
+
+    private fun montarFerramentasDoAudio(): View {
+        val fileira = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(10))
+        }
+        fun ferramenta(rotulo: Int, acao: (Int, View) -> Unit): View {
+            val b = botaoDeTexto(activity.getString(rotulo)) { v -> linha.audioSelecionado?.let { acao(it, v) } }
+            fileira.addView(b)
+            return b
+        }
+        ferramenta(R.string.estudio_dividir) { i, _ ->
+            val novo = EA.dividir(projeto, i, linha.posicaoMs, novoIdDeClipe())
+            if (novo == null) {
+                Toast.makeText(activity, R.string.estudio_dividir_audio_fora, Toast.LENGTH_SHORT).show()
+            } else {
+                aplicar(novo, audio = i + 1)
+            }
+        }
+        ferramenta(R.string.estudio_volume) { i, v -> escolherVolume(i, v) }
+        botaoJuntarAudio = ferramenta(R.string.estudio_juntar_audio) { i, _ ->
+            val novo = EA.juntar(projeto, i)
+            if (novo == null) {
+                Toast.makeText(activity, R.string.estudio_nao_da_para_juntar, Toast.LENGTH_SHORT).show()
+            } else {
+                val clipe = novo.clipes.indexOfFirst { it.id == projeto.audios[i].idDoClipe }
+                aplicar(novo, selecionar = clipe.takeIf { it >= 0 }, audio = null)
+            }
+        }
+        ferramenta(R.string.estudio_duplicar) { i, _ ->
+            val novo = EA.duplicar(projeto, i, novoIdDeClipe())
+            aplicar(novo, posicaoMs = novo.audios[i + 1].posicaoMs.coerceAtMost(E.duracaoTotalMs(novo)), audio = i + 1)
+        }
+        ferramenta(R.string.estudio_excluir_audio) { i, _ -> aplicar(EA.remover(projeto, i), audio = null) }
+        return HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(fileira)
+        }
+    }
+
+    private fun separarAudio() {
+        val i = alvo() ?: return
+        if (projeto.clipes[i].ehImagem) {
+            Toast.makeText(activity, R.string.estudio_imagem_sem_audio, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val novo = EA.separar(projeto, i, novoIdDeClipe())
+        if (novo == null) {
+            Toast.makeText(activity, R.string.estudio_clipe_ja_sem_audio, Toast.LENGTH_SHORT).show()
+            return
+        }
+        aplicar(novo, selecionar = null, audio = novo.audios.lastIndex)
+        Toast.makeText(activity, R.string.estudio_audio_separado, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun escolherVolume(i: Int, ancora: View) {
+        val menu = PopupMenu(activity, ancora)
+        EA.VOLUMES.forEach { v ->
+            val item = menu.menu.add(if (v == 0f) "Mudo" else "${(v * 100).toInt()}%")
+            item.isCheckable = true
+            item.isChecked = projeto.audios.getOrNull(i)?.volume == v
+            item.setOnMenuItemClickListener {
+                aplicar(EA.definirVolume(projeto, i, v), audio = i)
+                true
+            }
+        }
+        menu.show()
+    }
+
+    /** Põe o áudio de [uri] (vídeo ou arquivo de áudio) como bloco na faixa, começando em [posicaoMs]. */
+    private fun adicionarAudio(uri: String, titulo: String, posicaoMs: Long) {
+        trabalho.execute {
+            val info = runCatching {
+                val r = MediaMetadataRetriever()
+                try {
+                    abrirFonte(r, uri)
+                    val duracao = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    val temAudio = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+                    duracao to temAudio
+                } finally {
+                    runCatching { r.release() }
+                }
+            }.getOrNull()
+            principal.post {
+                if (!estaAberto()) return@post
+                if (info == null || info.first <= E.DURACAO_MINIMA_MS) {
+                    Toast.makeText(activity, R.string.estudio_clipe_ilegivel, Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                if (!info.second) {
+                    Toast.makeText(activity, R.string.estudio_arquivo_sem_audio, Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                val audio = AudioDoProjetoDeVideo(
+                    id = novoIdDeClipe(),
+                    uri = uri,
+                    titulo = titulo,
+                    duracaoDaFonteMs = info.first,
+                    inicioMs = 0,
+                    fimMs = info.first,
+                    posicaoMs = posicaoMs,
+                )
+                val novo = EA.adicionar(projeto, audio)
+                aplicar(novo, selecionar = null, audio = novo.audios.lastIndex)
+                if (audio.fimNaLinhaMs > E.duracaoTotalMs(novo)) {
+                    Toast.makeText(activity, R.string.estudio_audio_alem_do_fim, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private val seletorDeAudio by lazy {
+        (activity as androidx.activity.ComponentActivity).activityResultRegistry.register(
+            "estudio-video-audio-do-aparelho",
+            androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri == null) return@register
+            runCatching {
+                activity.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val nome = nomeNoAparelho(uri).ifBlank { activity.getString(R.string.estudio_adicionar_audio) }
+            adicionarAudio(uri.toString(), nome, linha.posicaoMs)
+        }
+    }
+
+    private fun escolherAudioDoAparelho() {
+        player?.pause()
+        seletorDeAudio.launch(arrayOf("audio/*", "video/*"))
     }
 
     private fun botaoDeIcone(icone: Int, descricao: Int, aoToque: () -> Unit) = ImageButton(activity).apply {

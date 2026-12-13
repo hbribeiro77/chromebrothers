@@ -8,6 +8,8 @@ import androidx.media3.common.C
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
@@ -20,6 +22,8 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
+import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
+import com.chromebrothers.navegador.regras.PedacoDaFaixaDeAudio
 import com.chromebrothers.navegador.regras.ProjetoDeVideoDoEstudio
 import java.io.File
 
@@ -75,7 +79,45 @@ object MontagemDaComposicaoDoProjetoDeVideo {
             // Clipes sem áudio (ou com o áudio tirado) no meio de outros: o silêncio preenche.
             .experimentalSetForceAudioTrack(true)
             .build()
-        return Composition.Builder(sequencia).build()
+        // Faixa de áudio: uma sequência só de áudio por faixa, com silêncio entre os blocos; o Media3 mistura.
+        val faixasDeAudio = EdicaoDosAudiosDoProjetoDeVideo
+            .pedacosDasFaixas(projeto, EdicaoDoProjetoDeVideoDoEstudio.duracaoTotalMs(projeto))
+            .map { pedacos ->
+                val faixa = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                pedacos.forEach { pedaco ->
+                    when (pedaco) {
+                        is PedacoDaFaixaDeAudio.Silencio -> faixa.addGap(pedaco.duracaoMs * 1000)
+                        is PedacoDaFaixaDeAudio.Trecho -> faixa.addItem(itemDeAudio(pedaco))
+                    }
+                }
+                faixa.build()
+            }
+        return Composition.Builder(listOf(sequencia) + faixasDeAudio).build()
+    }
+
+    private fun itemDeAudio(pedaco: PedacoDaFaixaDeAudio.Trecho): EditedMediaItem {
+        val a = pedaco.audio
+        val midia = MediaItem.Builder()
+            .setUri(Uri.parse(a.uri))
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(pedaco.inicioMs)
+                    .setEndPositionMs(pedaco.fimMs)
+                    .build(),
+            )
+            .build()
+        val processadores = if (a.volume == 1f) emptyList() else listOf(volume(a.volume))
+        return EditedMediaItem.Builder(midia)
+            .setDurationUs(a.duracaoDaFonteMs * 1000)
+            .setRemoveVideo(true)
+            .apply { if (a.velocidade != 1f) setSpeed(velocidadeFixa(a.velocidade)) }
+            .setEffects(Effects(processadores, emptyList()))
+            .build()
+    }
+
+    /** Ganho constante em cada canal (mono até 7.1), sem misturar canais. */
+    private fun volume(ganho: Float) = ChannelMixingAudioProcessor().apply {
+        (1..8).forEach { canais -> putChannelMixingMatrix(ChannelMixingMatrix.createForConstantGain(canais, canais).scaleBy(ganho)) }
     }
 
     private fun mimeDaImagem(uri: String): String = when (uri.substringAfterLast('.').substringBefore('?').lowercase()) {
