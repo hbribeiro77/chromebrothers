@@ -544,6 +544,7 @@ class GestorDasJanelasFlutuantesDaColecaoDoChatDoNavegador(
     }
 
     private fun aplicarPontes(janela: PainelDaColecaoFlutuanteDoChatDoNavegador) {
+        janela.ligarAoMudarElementosDeGeracao { activity.runOnUiThread { janelas.toList().forEach { it.avisarQueElementosMudaram() } } }
         aoEnviarMensagemAoChat?.let { janela.ligarEnvioAoChat(it) }
         aoLerUrlDaAbaAtiva?.let { janela.ligarUrlDaAbaAtiva(it) }
         aoLerTituloDaAbaAtiva?.let { janela.ligarTituloDaAbaAtiva(it) }

@@ -614,7 +614,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     contentResolver.openFileDescriptor(Uri.parse(uriTexto), "r")?.use { true } ?: false
                 }.getOrDefault(false)
             },
-        )
+        ).also { it.elementos = ElementosDeGeracaoGuardadosNoAparelho(filesDir) }
     }
     private var painelPedindoImagemDeReferenciaDaGeracao: PainelDaColecaoFlutuanteDoChatDoNavegador? = null
     private val seletorDeImagensDeReferenciaDaGeracaoDaColecao = registerForActivityResult(
@@ -1983,6 +1983,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         bibliotecaDeComponentesDaColecao = gravacaoDaBibliotecaDeComponentes.carregar()
         semearComponenteDeGeracaoDeImagemViaMcpSeAusente()
         semearComponenteDeGeracaoDeVideoViaMcpSeAusente()
+        semearComponenteDeElementosDeGeracaoSeAusente()
         semearComponenteDoVisualizadorDeMidiaSeAusente()
         pregerarMiniaturasDoVisualizadorDeMidiaEmSegundoPlano()
         // Listas de modelos dos MCPs: só vai à rede se a última busca passou de 6 h.
@@ -11153,6 +11154,24 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             agora = System.currentTimeMillis(),
             tags = com.chromebrothers.navegador.regras.HtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao.TAGS,
             novoId = { idFixo },
+        )
+        if (resultado is com.chromebrothers.navegador.regras.ResultadoDaBibliotecaDeComponentesHtml.Ok) {
+            gravacaoDaBibliotecaDeComponentes.gravar(bibliotecaDeComponentesDaColecao)
+        }
+    }
+
+    private fun semearComponenteDeElementosDeGeracaoSeAusente() {
+        val c = com.chromebrothers.navegador.regras.HtmlDoComponenteDeElementosDeGeracaoNaColecao
+        val htmlEmpacotado = c.html()
+        val existente = bibliotecaDeComponentesDaColecao.buscar(c.ID)
+        if (existente != null && existente.html == htmlEmpacotado) return
+        val resultado = bibliotecaDeComponentesDaColecao.guardar(
+            nome = c.NOME,
+            html = htmlEmpacotado,
+            idExistente = existente?.id,
+            agora = System.currentTimeMillis(),
+            tags = c.TAGS,
+            novoId = { c.ID },
         )
         if (resultado is com.chromebrothers.navegador.regras.ResultadoDaBibliotecaDeComponentesHtml.Ok) {
             gravacaoDaBibliotecaDeComponentes.gravar(bibliotecaDeComponentesDaColecao)

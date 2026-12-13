@@ -234,7 +234,65 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
     private var aoMostrarMenuDoVideoDaGrade: ((uri: String, reproduzirAqui: () -> Unit) -> Unit)? = null
     private var aoTerminarGeracaoDeImagemViaMcp: (() -> Unit)? = null
     private var aoSoltarItemDaBibliotecaParaReferenciaMcp: ((DragEvent, String) -> Boolean)? = null
+    private var aoMudarElementosDeGeracao: (() -> Unit)? = null
+
+    /** Ligado pelo gestor das janelas: avisa todas as janelas quando um elemento é salvo ou excluído. */
+    fun ligarAoMudarElementosDeGeracao(aviso: () -> Unit) {
+        aoMudarElementosDeGeracao = aviso
+    }
+
     private inner class PonteJavascriptDaPaginaDaColecao {
+        // ---------- Elementos de geração (@nome) ----------
+
+        /** `{ok, itens, tipos}`; [comMiniaturas] "1" traz a 1ª imagem de cada um (tela de elementos). */
+        @JavascriptInterface
+        fun listarElementosGeracao(comMiniaturas: String?): String =
+            servicoDeGeracaoDeImagemViaMcp?.listarElementosJson(comMiniaturas == "1")
+                ?: com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+
+        @JavascriptInterface
+        fun novoElementoGeracao(): String =
+            servicoDeGeracaoDeImagemViaMcp?.novoElemento()
+                ?: com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+
+        @JavascriptInterface
+        fun editarElementoGeracao(id: String?): String =
+            servicoDeGeracaoDeImagemViaMcp?.editarElemento(id.orEmpty())
+                ?: com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+
+        @JavascriptInterface
+        fun salvarElementoGeracao(json: String?): String {
+            val servico = servicoDeGeracaoDeImagemViaMcp
+                ?: return com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+            val resposta = servico.salvarElemento(json.orEmpty())
+            if (resposta.contains("\"ok\":true")) aoMudarElementosDeGeracao?.invoke()
+            return resposta
+        }
+
+        /** Confirma no modal escuro; se excluir, todas as janelas recebem `__chromebrothersElementosMudaram`. */
+        @JavascriptInterface
+        fun pedirParaExcluirElementoGeracao(id: String?): String {
+            val respostas = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+            val servico = servicoDeGeracaoDeImagemViaMcp ?: return respostas.erro("Geração ainda não está pronta.")
+            val alvo = id.orEmpty()
+            val nome = servico.nomeDoElemento(alvo) ?: return respostas.erro("Esse elemento não existe mais.")
+            activity.runOnUiThread {
+                if (encerrada) return@runOnUiThread
+                CaixaDeConfirmacaoDoNavegador.mostrar(
+                    activity = activity,
+                    titulo = "Excluir elemento?",
+                    mensagem = "\"$nome\" e as imagens dele saem do aparelho. Prompts com @ dele deixam de ser trocados.",
+                    textoConfirmar = "Excluir",
+                ) {
+                    Thread {
+                        servico.excluirElemento(alvo)
+                        aoMudarElementosDeGeracao?.invoke() ?: avisarQueElementosMudaram()
+                    }.start()
+                }
+            }
+            return """{"ok":true}"""
+        }
+
         @JavascriptInterface
         fun listarMcpsGeracao(): String =
             servicoDeGeracaoDeImagemViaMcp?.listarMcpsJson()
@@ -1356,9 +1414,18 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
 
     /** Lista de referências do serviço que pertence a esta janela ("imagem" quando não é gerador). */
     fun tipoDasReferencias(): String =
-        tipoDoGeradorMcpAtual().ifBlank {
-            com.chromebrothers.navegador.regras.DestinoDoArrasteDaBibliotecaParaReferenciaMcp.COMPONENTE_IMAGEM
+        if (idOrigemDaBiblioteca == com.chromebrothers.navegador.regras.HtmlDoComponenteDeElementosDeGeracaoNaColecao.ID) {
+            com.chromebrothers.navegador.regras.ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO
+        } else {
+            tipoDoGeradorMcpAtual().ifBlank {
+                com.chromebrothers.navegador.regras.DestinoDoArrasteDaBibliotecaParaReferenciaMcp.COMPONENTE_IMAGEM
+            }
         }
+
+    /** Outra janela mudou os elementos: geradores e a tela de elementos recarregam a lista. */
+    fun avisarQueElementosMudaram() {
+        executarNaPaginaDaColecao("window.__chromebrothersElementosMudaram && window.__chromebrothersElementosMudaram()")
+    }
 
     private fun tipoDoGeradorMcpAtual(): String =
         com.chromebrothers.navegador.regras.DestinoDoArrasteDaBibliotecaParaReferenciaMcp

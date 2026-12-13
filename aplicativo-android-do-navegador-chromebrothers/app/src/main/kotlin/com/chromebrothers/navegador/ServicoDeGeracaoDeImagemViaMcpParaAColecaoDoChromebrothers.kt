@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import com.chromebrothers.navegador.regras.AjusteDoPedidoAoModeloDoMagnific
 import com.chromebrothers.navegador.regras.CardDoPedidoDeVideoViaMcp
+import com.chromebrothers.navegador.regras.ElementosDeGeracaoNoPrompt
 import com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos
 import com.chromebrothers.navegador.regras.ModelosDoSjinnLidosDaDocumentacao
 import com.chromebrothers.navegador.regras.CatalogoDeModelosDeVideoDoSjinnNaColecao
@@ -85,7 +86,15 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     private val referenciasPorTipo = mapOf(
         ReceitaDeGeracaoMcp.TIPO_IMAGEM to mutableListOf<Referencia>(),
         ReceitaDeGeracaoMcp.TIPO_VIDEO to mutableListOf<Referencia>(),
+        // Imagens do elemento aberto na tela "Elementos de geração".
+        ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO to mutableListOf<Referencia>(),
     )
+
+    /** Personagens/cenários citados por `@nome` nos prompts (definido pela Activity). */
+    @Volatile var elementos: ElementosDeGeracaoGuardadosNoAparelho? = null
+
+    /** Elemento aberto na tela de edição (null = novo). */
+    @Volatile private var idDoElementoEmEdicao: String? = null
 
     /** Tipo desconhecido cai no de imagem. Chamar com [trava]. */
     private fun referencias(tipo: String): MutableList<Referencia> =
@@ -145,7 +154,9 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
 
     /** Quantas imagens/vídeos o modelo escolhido agora no gerador [tipo] aceita. */
     fun limiteAtual(tipo: String): LimitesDeReferenciaDosModelos.Efetivo =
-        if (tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO) {
+        if (tipo == ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO) {
+            LimitesDeReferenciaDosModelos.Efetivo(ElementosDeGeracaoNoPrompt.LIMITE_DE_IMAGENS, 0)
+        } else if (tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO) {
             limiteDe(tipo, mcpsDoVideoAtual, modeloDoVideoAtual)
         } else {
             limiteDe(tipo, mcpsDaImagemAtual, modeloDaImagemAtual)
@@ -623,8 +634,137 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
      * Cada card evolui em thread própria; [aoCard] recebe `{ok, card}` a cada mudança (em qualquer thread).
      * Mesmo fluxo do vídeo: enviando → gerando → pronto / demorou / falhou.
      */
-    fun iniciarImagensPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String =
-        iniciarImagens(pedidoJson, aoCard, aoTerminarCard, refsFixas = null, receitaExistente = null)
+    fun iniciarImagensPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
+        val comElementos = aplicarElementos(ReceitaDeGeracaoMcp.TIPO_IMAGEM, pedidoJson)
+            ?: return iniciarImagens(pedidoJson, aoCard, aoTerminarCard, refsFixas = null, receitaExistente = null)
+        return iniciarImagens(comElementos.first, aoCard, aoTerminarCard, refsFixas = comElementos.second, receitaExistente = null)
+    }
+
+    // ---------- Elementos de geração (@nome no prompt) ----------
+
+    /**
+     * Troca os `@nome` do prompt pelos elementos e põe as imagens deles antes das referências do gerador.
+     * Devolve (pedido reescrito, referências) ou null se o prompt não cita nenhum elemento.
+     */
+    private fun aplicarElementos(tipo: String, pedidoJson: String): Pair<String, List<Referencia>>? {
+        val repo = elementos ?: return null
+        val obj = runCatching { org.json.JSONObject(pedidoJson) }.getOrNull() ?: return null
+        val prompt = obj.optString("prompt")
+        if (ElementosDeGeracaoNoPrompt.mencoes(prompt).isEmpty()) return null
+        val todos = repo.listar()
+        val porToken = todos.associateBy { it.token }
+        if (ElementosDeGeracaoNoPrompt.mencoes(prompt).none { it in porToken }) return null
+        val mcps = obj.optJSONArray("mcps")?.let { a -> (0 until a.length()).map { a.optString(it).trim().lowercase() } }
+            ?.filter { it.isNotEmpty() }.orEmpty()
+        val limite = limiteDe(tipo, mcps, obj.optString("modelo"))
+        val temReferencia = obj.optBoolean("temReferencia")
+        val doSlot = if (temReferencia) {
+            synchronized(trava) { referencias(tipo).toList() }
+        } else {
+            emptyList()
+        }
+        val vagas = limite.imagens - doSlot.count { !it.ehVideo }
+        val expansao = ElementosDeGeracaoNoPrompt.expandir(
+            prompt,
+            todos.map { ElementosDeGeracaoNoPrompt.Resumo(it.token, it.nome, it.descricao, it.imagens.size) },
+            aceitaImagem = limite.imagens > 0,
+            vagas = vagas,
+        )
+        val dosElementos = expansao.usados.flatMap { t ->
+            val e = porToken.getValue(t)
+            e.imagens.take(expansao.imagensPorElemento[t] ?: 0).mapNotNull { im ->
+                val bytes = runCatching { repo.arquivoDa(im).readBytes() }.getOrNull() ?: return@mapNotNull null
+                Referencia(bytes, im.nome.ifBlank { "${e.token}.jpg" }, im.mime)
+            }
+        }
+        val refs = dosElementos + doSlot
+        obj.put("prompt", expansao.prompt)
+        obj.put("temReferencia", refs.isNotEmpty())
+        return obj.toString() to refs
+    }
+
+    private fun jsonDoElemento(e: ElementosDeGeracaoGuardadosNoAparelho.Elemento, comMiniatura: Boolean): org.json.JSONObject {
+        val o = org.json.JSONObject()
+            .put("id", e.id)
+            .put("tipo", e.tipo)
+            .put("rotulo", ElementosDeGeracaoNoPrompt.rotuloDoTipo(e.tipo))
+            .put("nome", e.nome)
+            .put("token", e.token)
+            .put("descricao", e.descricao)
+            .put("imagens", e.imagens.size)
+        if (comMiniatura) {
+            val primeira = e.imagens.firstOrNull()?.let { runCatching { elementos?.arquivoDa(it)?.readBytes() }.getOrNull() }
+            o.put("miniatura", primeira?.let { previewDataUrl(it) }.orEmpty())
+        }
+        return o
+    }
+
+    /** `{ok, itens:[{id,tipo,rotulo,nome,token,descricao,imagens,miniatura?}]}`. */
+    fun listarElementosJson(comMiniaturas: Boolean): String {
+        val repo = elementos ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Elementos indisponíveis.")
+        val itens = org.json.JSONArray()
+        repo.listar().forEach { itens.put(jsonDoElemento(it, comMiniaturas)) }
+        val tipos = org.json.JSONArray()
+        ElementosDeGeracaoNoPrompt.TIPOS.forEach { (id, rotulo) -> tipos.put(org.json.JSONObject().put("id", id).put("rotulo", rotulo)) }
+        return org.json.JSONObject().put("ok", true).put("itens", itens).put("tipos", tipos)
+            .put("limiteDeImagens", ElementosDeGeracaoNoPrompt.LIMITE_DE_IMAGENS).toString()
+    }
+
+    /** Começa um elemento novo: esvazia as imagens da tela de edição. */
+    fun novoElemento(): String {
+        idDoElementoEmEdicao = null
+        limparReferencia(ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO)
+        return jsonDasReferencias(ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO)
+    }
+
+    /** Abre [id] para editar: as imagens dele vão para a lista "elemento". `{ok, elemento, refs}`. */
+    fun editarElemento(id: String): String {
+        val repo = elementos ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Elementos indisponíveis.")
+        val e = repo.obter(id) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Esse elemento não existe mais.")
+        val novas = e.imagens.mapNotNull { im ->
+            val bytes = runCatching { repo.arquivoDa(im).readBytes() }.getOrNull() ?: return@mapNotNull null
+            Referencia(bytes, im.nome, im.mime)
+        }
+        val refs = synchronized(trava) {
+            val lista = referencias(ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO)
+            lista.forEach(::apagarArquivoDoSlot)
+            lista.clear()
+            lista += novas
+            idDoElementoEmEdicao = e.id
+            jsonDasReferenciasLocked(ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO)
+        }
+        return org.json.JSONObject().put("ok", true).put("elemento", jsonDoElemento(e, false))
+            .put("refs", org.json.JSONObject(refs)).toString()
+    }
+
+    /** Grava o elemento aberto com as imagens que estão na tela. [json]: `{tipo, nome, descricao}`. */
+    fun salvarElemento(json: String): String {
+        val repo = elementos ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Elementos indisponíveis.")
+        val o = runCatching { org.json.JSONObject(json) }.getOrNull()
+            ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Pedido inválido.")
+        val imagens = synchronized(trava) {
+            referencias(ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO).filterNot { it.ehVideo }
+                .map { Triple(it.bytes, it.nome, mimeDaImagem(it.bytes)) }
+        }
+        val resultado = repo.salvar(
+            id = idDoElementoEmEdicao,
+            tipo = o.optString("tipo"),
+            nome = o.optString("nome"),
+            descricao = o.optString("descricao"),
+            imagens = imagens,
+        )
+        val salvo = resultado.getOrElse { return RespostaJsonDaPonteDeGeracaoMcp.erro(it.message ?: "Não deu para salvar.") }
+        idDoElementoEmEdicao = salvo.id
+        return org.json.JSONObject().put("ok", true).put("elemento", jsonDoElemento(salvo, false)).toString()
+    }
+
+    fun excluirElemento(id: String): Boolean {
+        val ok = elementos?.excluir(id) == true
+        if (ok && idDoElementoEmEdicao == id) novoElemento()
+        return ok
+    }
+
+    fun nomeDoElemento(id: String): String? = elementos?.obter(id)?.nome
 
     private fun iniciarImagens(
         pedidoJson: String,
@@ -916,8 +1056,11 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
      * Cria um card por vídeo esperado e devolve na hora `{ok, cards:[...]}`.
      * Cada card evolui em thread própria; [aoCard] recebe `{ok, card}` a cada mudança (em qualquer thread).
      */
-    fun iniciarVideosPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String =
-        iniciarVideos(pedidoJson, aoCard, aoTerminarCard, refsFixas = null, receitaExistente = null)
+    fun iniciarVideosPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
+        val comElementos = aplicarElementos(ReceitaDeGeracaoMcp.TIPO_VIDEO, pedidoJson)
+            ?: return iniciarVideos(pedidoJson, aoCard, aoTerminarCard, refsFixas = null, receitaExistente = null)
+        return iniciarVideos(comElementos.first, aoCard, aoTerminarCard, refsFixas = comElementos.second, receitaExistente = null)
+    }
 
     private fun iniciarVideos(
         pedidoJson: String,

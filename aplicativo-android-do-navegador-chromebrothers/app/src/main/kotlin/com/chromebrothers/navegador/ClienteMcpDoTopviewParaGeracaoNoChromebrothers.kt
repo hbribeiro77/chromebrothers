@@ -474,25 +474,40 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
         }
     }
 
-    private fun refreshSePreciso() {
+    /** Renova o access token com o refresh token. True se gravou um token novo. */
+    private fun refreshSePreciso(): Boolean {
         val refresh = sessao.refreshToken()
-        if (refresh.isBlank()) return
+        if (refresh.isBlank()) {
+            registrarDiag("refresh: sem refresh_token guardado")
+            return false
+        }
         val form = FormBody.Builder()
             .add("grant_type", "refresh_token")
             .add("refresh_token", refresh)
             .add("client_id", sessao.clientId())
             .build()
         val req = Request.Builder().url(TOKEN).post(form).build()
-        runCatching {
+        return runCatching {
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return
-                val json = JSONObject(resp.body?.string().orEmpty())
-                val access = json.optString("access_token")
-                if (access.isNotBlank()) {
-                    val novoRefresh = json.optString("refresh_token").ifBlank { refresh }
-                    sessao.gravarTokens(access, novoRefresh, sessao.clientId())
+                val texto = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    registrarDiag("refresh HTTP ${resp.code}: ${texto.take(300)}")
+                    return@use false
                 }
+                val json = JSONObject(texto)
+                val access = json.optString("access_token")
+                if (access.isBlank()) {
+                    registrarDiag("refresh sem access_token: ${texto.take(300)}")
+                    return@use false
+                }
+                val novoRefresh = json.optString("refresh_token").ifBlank { refresh }
+                sessao.gravarTokens(access, novoRefresh, sessao.clientId())
+                registrarDiag("refresh ok")
+                true
             }
+        }.getOrElse {
+            registrarDiag("refresh falhou: ${it.message}")
+            false
         }
     }
 
@@ -519,7 +534,7 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
         runCatching { mcpPost(payload.toString()) }
     }
 
-    private fun mcpPost(jsonBody: String): String {
+    private fun mcpPost(jsonBody: String, jaRenovou: Boolean = false): String {
         val token = sessao.accessToken()
         if (token.isBlank()) error("Sem token Topview.")
         val builder = Request.Builder()
@@ -540,8 +555,9 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
             val texto = resp.body?.string().orEmpty()
             registrarDiag("MCP ${resp.code} session=$mcpSessionId body=${texto.take(800)}")
             if (resp.code == 401) {
-                refreshSePreciso()
-                error("Sessão Topview expirada. Ligue de novo na engrenagem.")
+                // Token vencido: renova e repete uma vez; se não renovar, precisa entrar de novo.
+                if (!jaRenovou && refreshSePreciso()) return mcpPost(jsonBody, jaRenovou = true)
+                error("Sessão Topview expirada. Entre de novo no Topview na engrenagem do chat.")
             }
             if (!resp.isSuccessful) error("MCP Topview HTTP ${resp.code}: $texto")
             return texto

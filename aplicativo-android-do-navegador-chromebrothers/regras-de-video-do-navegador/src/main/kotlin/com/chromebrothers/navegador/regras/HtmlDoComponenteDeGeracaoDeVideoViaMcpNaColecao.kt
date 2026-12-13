@@ -74,7 +74,7 @@ button:disabled { opacity: 0.5; }
 .ref .ordem { position: absolute; left: 3px; top: 3px; background: rgba(0, 0, 0, 0.72); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 8px; pointer-events: none; }
 .ref.arrastando { z-index: 5; opacity: 0.85; }
 .ref.arrastando img { outline: 2px solid #2F6FED; outline-offset: 1px; }
-</style>
+${TrechoDosElementosNosGeradores.CSS}</style>
 </head>
 <body>
 <main>
@@ -83,9 +83,11 @@ button:disabled { opacity: 0.5; }
 <div class="titulo titulo-com-acao">MCPs <button type="button" id="btnAtualizarModelos" title="Buscar de novo a lista de modelos dos MCPs marcados">↻ Atualizar modelos</button></div>
 <div id="mcps"></div>
 </div>
+${TrechoDosElementosNosGeradores.BLOCO}
 <label>Prompt
 <textarea id="prompt" maxlength="20000" placeholder="Descreva o vídeo"></textarea>
 </label>
+${TrechoDosElementosNosGeradores.PREVIA}
 <div class="bloco-ref">
 <div class="titulo">Referências <span id="contRef"></span></div>
 <div id="dicaVideo"></div>
@@ -845,6 +847,7 @@ function preencherComReceita(r) {
   var avisos = (r.avisos || []).slice();
   textoAntesDaReceita = ta.value;
   ta.value = p.prompt || "";
+  if (typeof pintarPreviaDosElementos === "function") pintarPreviaDosElementos();
   var mcps = p.mcps || (p.mcp ? [p.mcp] : []);
   if (mcps.length) {
     var inputs = mcpsEl.querySelectorAll('input[type="checkbox"][data-mcp]');
@@ -928,6 +931,7 @@ function gerar() {
   novos.forEach(pintarCard);
   mostrar(novos.length === 1 ? "1 vídeo pedido." : (novos.length + " vídeos pedidos."));
 }
+${TrechoDosElementosNosGeradores.JS}
 pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });

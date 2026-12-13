@@ -11,6 +11,9 @@ class CatalogosDeModelosDosMcpsGuardadosNoAparelho(context: Context) {
     private val prefs = context.applicationContext
         // v2: itens com maxImagens/maxVideos (as listas antigas não tinham e são buscadas de novo).
         .getSharedPreferences("catalogos-de-modelos-dos-mcps-v2", Context.MODE_PRIVATE)
+    /** Listas de antes da v2: reserva quando a busca falha e a v2 ainda não tem nada (ex.: login vencido). */
+    private val prefsAntigas = context.applicationContext
+        .getSharedPreferences("catalogos-de-modelos-dos-mcps", Context.MODE_PRIVATE)
     private val catalogos = linkedMapOf<String, Catalogo>()
 
     inner class Catalogo(val id: String, private val buscar: () -> String) {
@@ -18,6 +21,7 @@ class CatalogosDeModelosDosMcpsGuardadosNoAparelho(context: Context) {
 
         private fun guardado(): String? = prefs.getString("json:$id", null)
         private fun guardadoEmMs(): Long = prefs.getLong("em:$id", 0L)
+        private fun reserva(): String? = prefsAntigas.getString("json:$id", null)
 
         fun estaVencido(agoraMs: Long = System.currentTimeMillis()): Boolean =
             guardado() == null || ValidadeDosCatalogosDeModelosDosMcps.vencido(guardadoEmMs(), agoraMs)
@@ -38,12 +42,12 @@ class CatalogosDeModelosDosMcpsGuardadosNoAparelho(context: Context) {
                         .apply()
                     return novo
                 }
-                return guardado() ?: novo
+                return guardado() ?: reserva() ?: novo
             }
         }
 
         /** Lista guardada, sem nunca ir à rede (null se nunca buscou). */
-        fun guardadoSemBuscar(): String? = guardado()
+        fun guardadoSemBuscar(): String? = guardado() ?: reserva()
 
         /** Para a busca automática: só vai à rede quando vencido. */
         fun atualizarSeVencido() {
