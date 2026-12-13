@@ -19,6 +19,9 @@ object CatalogoDeModelosDeVideoDoSjinnNaColecao {
 
     fun itens(): List<Pair<String, String>> = ITENS.map { it.id to it.nome }
 
+    /** `tool_type` que o app já monta à mão (o resto vem de [ModelosDoSjinnLidosDaDocumentacao]). */
+    fun toolTypes(): Set<String> = ITENS.map { it.toolType }.toSet()
+
     fun toolTypeDe(modeloId: String): String {
         val id = modeloId.trim()
         return ITENS.firstOrNull { it.id.equals(id, ignoreCase = true) }?.toolType

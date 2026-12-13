@@ -5,6 +5,10 @@ import android.graphics.BitmapFactory
 import android.util.Base64
 import com.chromebrothers.navegador.regras.AjusteDoPedidoAoModeloDoMagnific
 import com.chromebrothers.navegador.regras.CardDoPedidoDeVideoViaMcp
+import com.chromebrothers.navegador.regras.ModelosDoSjinnLidosDaDocumentacao
+import com.chromebrothers.navegador.regras.CatalogoDeModelosDeVideoDoSjinnNaColecao
+import com.chromebrothers.navegador.regras.CatalogoDeModelosDeImagemDoSjinnNaColecao
+import com.chromebrothers.navegador.regras.ValidadeDosCatalogosDeModelosDosMcps
 import com.chromebrothers.navegador.regras.CatalogoDeModelosDoMagnific
 import com.chromebrothers.navegador.regras.CatalogoDeModelosDeVideoDoTopviewNaColecao
 import com.chromebrothers.navegador.regras.CatalogoDeModelosDeVideoDoVivixNaColecao
@@ -177,7 +181,43 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         if (!sessaoSjinn.temSessao()) {
             return RespostaJsonDaPonteDeGeracaoMcp.erro(SessaoDaContaSjinnNoAparelho.SEM_SESSAO)
         }
-        return clienteSjinn.listarModelosDeVideoJson()
+        return listaDoSjinn(catalogoDeVideoDoSjinn) { clienteSjinn.listarModelosDeVideoJson() }
+    }
+
+    /**
+     * Sjinn: a lista lida da documentação, se já foi buscada (↻ ou a busca automática de 6 h);
+     * senão a lista fixa do app. Nunca vai à rede aqui: a página travaria esperando.
+     */
+    private fun listaDoSjinn(
+        catalogo: CatalogosDeModelosDosMcpsGuardadosNoAparelho.Catalogo,
+        fixa: () -> String,
+    ): String {
+        val guardada = catalogo.guardadoSemBuscar()
+        if (guardada != null && ValidadeDosCatalogosDeModelosDosMcps.valeGuardar(guardada)) {
+            ModelosDoSjinnLidosDaDocumentacao.registrar(guardada)
+            return guardada
+        }
+        return fixa()
+    }
+
+    /** Lista fixa do app + os modelos da documentação do Sjinn que o app ainda não conhecia. */
+    private fun catalogoDoSjinnDaDocumentacao(tipo: String): String = try {
+        val ehVideo = tipo == ModelosDoSjinnLidosDaDocumentacao.TIPO_VIDEO
+        val fixos = if (ehVideo) CatalogoDeModelosDeVideoDoSjinnNaColecao.itens() else CatalogoDeModelosDeImagemDoSjinnNaColecao.itens()
+        val conhecidos = if (ehVideo) CatalogoDeModelosDeVideoDoSjinnNaColecao.toolTypes() else CatalogoDeModelosDeImagemDoSjinnNaColecao.toolTypes()
+        val indice = clienteSjinn.baixarPaginaDaDocumentacao(ModelosDoSjinnLidosDaDocumentacao.URL_DO_INDICE)
+        val ferramentas = ModelosDoSjinnLidosDaDocumentacao.ferramentas(indice, tipo)
+        if (ferramentas.isEmpty()) error("Não achei a lista de modelos na documentação do Sjinn.")
+        val novos = ferramentas.filter { it.toolType !in conhecidos }.mapNotNull { f ->
+            runCatching {
+                val pagina = clienteSjinn.baixarPaginaDaDocumentacao(ModelosDoSjinnLidosDaDocumentacao.URL_DO_SITE + f.caminho)
+                ModelosDoSjinnLidosDaDocumentacao.Modelo(f.toolType, f.nome, ModelosDoSjinnLidosDaDocumentacao.campos(pagina))
+            }.getOrNull()?.takeIf { "prompt" in it.campos }
+        }
+        ModelosDoSjinnLidosDaDocumentacao.jsonParaPonte(fixos, novos)
+            .also(ModelosDoSjinnLidosDaDocumentacao::registrar)
+    } catch (e: Exception) {
+        RespostaJsonDaPonteDeGeracaoMcp.erro(e.message ?: "Falha ao ler a lista de modelos do Sjinn.")
     }
 
     private fun modeloLocalParaMcp(modeloPedido: String, mcp: String): String {
@@ -211,7 +251,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             if (!sessaoSjinn.temSessao()) {
                 return RespostaJsonDaPonteDeGeracaoMcp.erro(SessaoDaContaSjinnNoAparelho.SEM_SESSAO)
             }
-            return clienteSjinn.listarModelosJson()
+            return listaDoSjinn(catalogoDeImagemDoSjinn) { clienteSjinn.listarModelosJson() }
         }
         if (id == PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_MAGNIFIC) {
             if (!sessaoMagnific.temSessao()) return RespostaJsonDaPonteDeGeracaoMcp.erro(SessaoDaContaMagnificNoAparelho.SEM_SESSAO)
@@ -221,6 +261,21 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             return RespostaJsonDaPonteDeGeracaoMcp.erro(GeracaoDeImagemEVideoPeloHiggsfieldNoChat.SEM_SESSAO)
         }
         return catalogoDeImagemDoHiggsfield.obter()
+    }
+
+    private val catalogoDeVideoDoSjinn = catalogos.registrar(CATALOGO_SJINN_VIDEO) {
+        catalogoDoSjinnDaDocumentacao(ModelosDoSjinnLidosDaDocumentacao.TIPO_VIDEO)
+    }
+
+    private val catalogoDeImagemDoSjinn = catalogos.registrar(CATALOGO_SJINN_IMAGEM) {
+        catalogoDoSjinnDaDocumentacao(ModelosDoSjinnLidosDaDocumentacao.TIPO_IMAGEM)
+    }
+
+    init {
+        // Modelos do Sjinn lidos da documentação: valem já ao abrir o app (ex.: "Usar de novo").
+        listOf(catalogoDeVideoDoSjinn, catalogoDeImagemDoSjinn).forEach { c ->
+            c.guardadoSemBuscar()?.let(ModelosDoSjinnLidosDaDocumentacao::registrar)
+        }
     }
 
     private val catalogoDeImagemDoHiggsfield = catalogos.registrar(CATALOGO_HIGGSFIELD_IMAGEM) {
@@ -316,6 +371,30 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         catalogos.apagarEBuscarDeNovo(::podeBuscarCatalogo, aoTerminar)
     }
 
+    /**
+     * Botão "Atualizar modelos" do gerador [tipo] (`imagem`/`video`): busca agora as listas dos
+     * [mcps] marcados que vêm da rede. Bloqueante. Devolve `{ok, mensagem, falhou}`.
+     */
+    fun buscarCatalogosAgora(tipo: String, mcps: String): String {
+        val marcados = mcps.split(',', ' ').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        val ids = listOf(
+            CATALOGO_HIGGSFIELD_IMAGEM, CATALOGO_HIGGSFIELD_VIDEO, CATALOGO_TOPVIEW_VIDEO,
+            CATALOGO_MAGNIFIC_IMAGEM, CATALOGO_MAGNIFIC_VIDEO, CATALOGO_SJINN_IMAGEM, CATALOGO_SJINN_VIDEO,
+        ).filter { it.endsWith("-$tipo") && it.substringBefore('-') in marcados }
+        val semLogin = ids.filterNot(::podeBuscarCatalogo)
+        val (ok, total) = catalogos.buscarAgora(ids - semLogin.toSet())
+        val nomes = { lista: List<String> -> lista.joinToString(", ") { it.substringBefore('-').replaceFirstChar(Char::uppercase) } }
+        val mensagem = when {
+            ids.isEmpty() -> "A lista desse MCP vem embutida no app; não há o que buscar."
+            total == 0 -> "Sem login em ${nomes(semLogin)}; não deu para buscar a lista."
+            ok == total && semLogin.isEmpty() -> "Lista de modelos atualizada."
+            ok == total -> "Lista atualizada; sem login em ${nomes(semLogin)}."
+            else -> "Não consegui buscar ${total - ok} de $total listas; ficou a anterior."
+        }
+        val falhou = total == 0 && ids.isNotEmpty() || ok < total
+        return org.json.JSONObject().put("ok", true).put("mensagem", mensagem).put("falhou", falhou).toString()
+    }
+
     /** Acrescenta uma referência (máx. 4) ao gerador [tipo]. Devolve JSON `{ok, itens, quantidade}` ou erro. */
     fun adicionarReferencia(tipo: String, bytes: ByteArray, nome: String, mime: String): String {
         synchronized(trava) {
@@ -349,6 +428,18 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
                 return RespostaJsonDaPonteDeGeracaoMcp.erro("Índice de referência inválido.")
             }
             apagarArquivoDoSlot(referencias.removeAt(indice))
+            return jsonDasReferenciasLocked(tipo)
+        }
+    }
+
+    /** Muda a referência de [de] para a posição [para] (a ordem vai assim para o MCP: Image1, Image2...). */
+    fun moverReferencia(tipo: String, de: Int, para: Int): String {
+        synchronized(trava) {
+            val referencias = referencias(tipo)
+            if (de !in referencias.indices || para !in referencias.indices) {
+                return RespostaJsonDaPonteDeGeracaoMcp.erro("Índice de referência inválido.")
+            }
+            if (de != para) referencias.add(para, referencias.removeAt(de))
             return jsonDasReferenciasLocked(tipo)
         }
     }
@@ -1399,5 +1490,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         const val CATALOGO_TOPVIEW_VIDEO = "topview-video"
         const val CATALOGO_MAGNIFIC_IMAGEM = "magnific-imagem"
         const val CATALOGO_MAGNIFIC_VIDEO = "magnific-video"
+        const val CATALOGO_SJINN_IMAGEM = "sjinn-imagem"
+        const val CATALOGO_SJINN_VIDEO = "sjinn-video"
     }
 }

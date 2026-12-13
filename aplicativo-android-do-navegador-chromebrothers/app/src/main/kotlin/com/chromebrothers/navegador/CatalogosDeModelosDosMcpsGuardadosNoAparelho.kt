@@ -41,6 +41,9 @@ class CatalogosDeModelosDosMcpsGuardadosNoAparelho(context: Context) {
             }
         }
 
+        /** Lista guardada, sem nunca ir à rede (null se nunca buscou). */
+        fun guardadoSemBuscar(): String? = guardado()
+
         /** Para a busca automática: só vai à rede quando vencido. */
         fun atualizarSeVencido() {
             if (estaVencido()) obter(forcar = true)
@@ -78,6 +81,21 @@ class CatalogosDeModelosDosMcpsGuardadosNoAparelho(context: Context) {
             }
             aoTerminar(ok, alvo.size)
         }.apply { name = "catalogos-mcp-forcado"; isDaemon = true }.start()
+    }
+
+    /**
+     * Botão "Atualizar modelos": busca agora os catálogos [ids] (bloqueante, fora da thread principal).
+     * Busca que falha mantém a lista antiga. Devolve (deram certo, total).
+     */
+    fun buscarAgora(ids: Collection<String>): Pair<Int, Int> {
+        val alvo = todos().filter { it.id in ids }
+        var ok = 0
+        alvo.forEach { c ->
+            val antes = prefs.getLong("em:${c.id}", 0L)
+            runCatching { c.obter(forcar = true) }
+            if (prefs.getLong("em:${c.id}", 0L) != antes) ok++
+        }
+        return ok to alvo.size
     }
 
     private val emAndamento = java.util.concurrent.atomic.AtomicBoolean(false)

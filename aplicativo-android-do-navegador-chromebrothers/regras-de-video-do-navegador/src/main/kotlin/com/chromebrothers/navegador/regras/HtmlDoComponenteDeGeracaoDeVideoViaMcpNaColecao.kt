@@ -69,13 +69,18 @@ button:disabled { opacity: 0.5; }
 .catalogo { display: flex; gap: 6px; flex-wrap: wrap; }
 .catalogo button { flex: 1; min-height: 32px; padding: 4px 8px; font-size: 13px; }
 .catalogo button.favorito { color: #8a6d00; border-color: #e0b400; background: #fff8dc; }
+.titulo-com-acao { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#btnAtualizarModelos { min-height: 30px; padding: 2px 10px; font-size: 12px; font-weight: 500; }
+.ref .ordem { position: absolute; left: 3px; top: 3px; background: rgba(0, 0, 0, 0.72); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 8px; pointer-events: none; }
+.ref.arrastando { z-index: 5; opacity: 0.85; }
+.ref.arrastando img { outline: 2px solid #2F6FED; outline-offset: 1px; }
 </style>
 </head>
 <body>
 <main>
 <h1>Geração MCP — vídeo</h1>
 <div class="bloco-ref">
-<div class="titulo">MCPs</div>
+<div class="titulo titulo-com-acao">MCPs <button type="button" id="btnAtualizarModelos" title="Buscar de novo a lista de modelos dos MCPs marcados">↻ Atualizar modelos</button></div>
 <div id="mcps"></div>
 </div>
 <label>Prompt
@@ -248,20 +253,76 @@ window.__chromebrothersImagemNoVisor = function (uri) {
     refs[k].classList.toggle("em-exibicao", !!alvo && semQueryDaRef(urisDasRefs[k]) === alvo);
   }
 };
+/** Arrastar a miniatura muda a ordem das referências (é a ordem que vai para o MCP). */
+var ignorarCliqueDaRef = false;
+function indiceDaRefMaisPerto(x, y) {
+  var melhor = -1, menor = Infinity;
+  for (var i = 0; i < refsEl.children.length; i++) {
+    var r = refsEl.children[i].getBoundingClientRect();
+    var d = Math.pow(x - (r.left + r.width / 2), 2) + Math.pow(y - (r.top + r.height / 2), 2);
+    if (d < menor) { menor = d; melhor = i; }
+  }
+  return melhor;
+}
+function moverRef(de, para) {
+  if (typeof chromebrothers === "undefined" || !chromebrothers.moverReferenciaGeracao) {
+    mostrar("Esta versão do app não sabe mudar a ordem.", true);
+    return;
+  }
+  var r = ponte(function () { return chromebrothers.moverReferenciaGeracao(String(de), String(para)); });
+  if (!r.ok) { mostrar(r.erro || "Não consegui mudar a ordem.", true); return; }
+  pintarRefs(r);
+  mostrar("");
+}
+function ligarArrasteDaRef(wrap, img, indice) {
+  var inicio = null, arrastando = false;
+  img.style.touchAction = "none";
+  img.addEventListener("pointerdown", function (e) {
+    inicio = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    arrastando = false;
+  });
+  img.addEventListener("pointermove", function (e) {
+    if (!inicio || e.pointerId !== inicio.id) return;
+    var dx = e.clientX - inicio.x, dy = e.clientY - inicio.y;
+    if (!arrastando && Math.abs(dx) + Math.abs(dy) > 10 && qtdRefs > 1) {
+      arrastando = true;
+      try { img.setPointerCapture(e.pointerId); } catch (erro) {}
+      wrap.classList.add("arrastando");
+    }
+    if (arrastando) wrap.style.transform = "translate(" + dx + "px," + dy + "px)";
+  });
+  function soltar(e, valeSoltar) {
+    if (!inicio) return;
+    var era = arrastando;
+    inicio = null;
+    arrastando = false;
+    wrap.classList.remove("arrastando");
+    wrap.style.transform = "";
+    if (!era) return;
+    ignorarCliqueDaRef = true;
+    setTimeout(function () { ignorarCliqueDaRef = false; }, 350);
+    if (!valeSoltar) return;
+    var destino = indiceDaRefMaisPerto(e.clientX, e.clientY);
+    if (destino >= 0 && destino !== indice) moverRef(indice, destino);
+  }
+  img.addEventListener("pointerup", function (e) { soltar(e, true); });
+  img.addEventListener("pointercancel", function (e) { soltar(e, false); });
+}
 function pintarRefs(r) {
   refsEl.innerHTML = "";
   urisDasRefs = [];
   var itens = (r && r.itens) || [];
   qtdRefs = itens.length;
   qtdVideos = 0;
-  contRef.textContent = qtdRefs ? "(" + qtdRefs + "/" + LIMITE_REFS + ")" : "(até " + LIMITE_REFS + ")";
+  contRef.textContent = qtdRefs ? "(" + qtdRefs + "/" + LIMITE_REFS + (qtdRefs > 1 ? " · arraste para mudar a ordem" : "") + ")" : "(até " + LIMITE_REFS + ")";
   itens.forEach(function (it, indice) {
     var wrap = document.createElement("div");
     wrap.className = it.video ? "ref video" : "ref";
     var img = document.createElement("img");
     img.alt = it.nome || ((it.video ? "Vídeo " : "Ref ") + (indice + 1));
     img.src = it.previewDataUrl || "";
-    img.addEventListener("click", function () { abrirReferencia(indice); });
+    img.addEventListener("click", function () { if (!ignorarCliqueDaRef) abrirReferencia(indice); });
+    ligarArrasteDaRef(wrap, img, indice);
     var x = document.createElement("button");
     x.type = "button";
     x.textContent = "×";
@@ -273,6 +334,12 @@ function pintarRefs(r) {
       selo.className = "selo-video";
       selo.textContent = "▶ " + (it.duracao || "");
       wrap.appendChild(selo);
+    }
+    if (itens.length > 1) {
+      var ordem = document.createElement("span");
+      ordem.className = "ordem";
+      ordem.textContent = String(indice + 1);
+      wrap.appendChild(ordem);
     }
     wrap.appendChild(x);
     refsEl.appendChild(wrap);
@@ -305,6 +372,34 @@ function carregarModelosDepoisDoToque() {
   if (recargaPendente) clearTimeout(recargaPendente);
   requestAnimationFrame(function () {
     recargaPendente = setTimeout(function () { recargaPendente = null; carregarModelos(); }, 30);
+  });
+}
+/** Busca de novo, na rede, a lista de modelos dos MCPs marcados (a guardada vale por 6 h). */
+function atualizarModelos() {
+  var btn = document.getElementById("btnAtualizarModelos");
+  if (typeof chromebrothers === "undefined" || !chromebrothers.atualizarModelosGeracao) {
+    mostrar("Esta versão do app não sabe atualizar a lista.", true);
+    return;
+  }
+  var mcps = mcpsMarcados();
+  if (mcps.length < 1) { mostrar("Marque pelo menos um MCP.", true); return; }
+  var anterior = selModelo.value;
+  btn.disabled = true;
+  btn.textContent = "Atualizando…";
+  mostrar("Buscando a lista de modelos de novo…");
+  requestAnimationFrame(function () {
+    setTimeout(function () {
+      var r = ponte(function () { return chromebrothers.atualizarModelosGeracao("video", mcps.join(",")); });
+      carregarModelos();
+      for (var i = 0; i < selModelo.options.length; i++) {
+        if (selModelo.options[i].value === anterior) { selModelo.selectedIndex = i; break; }
+      }
+      informarModelo();
+      btn.disabled = false;
+      btn.textContent = "↻ Atualizar modelos";
+      if (!r.ok) mostrar(r.erro || "Falha ao atualizar a lista.", true);
+      else mostrar(r.mensagem || "Lista de modelos atualizada.", !!r.falhou);
+    }, 30);
   });
 }
 function carregarModelos() {
@@ -806,6 +901,7 @@ pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });
 document.getElementById("btnLimpar").addEventListener("click", limpar);
+document.getElementById("btnAtualizarModelos").addEventListener("click", atualizarModelos);
 selModelo.addEventListener("change", informarModelo);
 btn.addEventListener("click", gerar);
 setInterval(atualizarTemposDosCards, 30000);

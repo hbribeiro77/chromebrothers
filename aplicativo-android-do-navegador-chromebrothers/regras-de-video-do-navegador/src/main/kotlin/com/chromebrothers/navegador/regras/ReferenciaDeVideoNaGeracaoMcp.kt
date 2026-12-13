@@ -84,6 +84,7 @@ object ReferenciaDeVideoNaGeracaoMcp {
         val local = idLocal(m, modelo).lowercase()
         if (m == V) return CatalogoDeModelosDeVideoDoVivixNaColecao.ehModeloVivix(local)
         if (m == H) catalogoDoHiggsfield[local]?.let { return it }
+        if (m == S) ModelosDoSjinnLidosDaDocumentacao.modelo(local)?.let { return it.aceitaVideo }
         return local in ACEITOS[m].orEmpty()
     }
 

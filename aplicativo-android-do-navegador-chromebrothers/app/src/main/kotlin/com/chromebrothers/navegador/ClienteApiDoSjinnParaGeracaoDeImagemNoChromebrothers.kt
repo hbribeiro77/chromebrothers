@@ -5,6 +5,7 @@ import com.chromebrothers.navegador.regras.CatalogoDeModelosDeImagemDoSjinnNaCol
 import com.chromebrothers.navegador.regras.CatalogoDeModelosDeVideoDoSjinnNaColecao
 import com.chromebrothers.navegador.regras.ExtracaoDaRespostaDeUploadDeArquivoDoSjinn
 import com.chromebrothers.navegador.regras.ExtracaoDaUrlDoResultadoDaTarefaSjinn
+import com.chromebrothers.navegador.regras.ModelosDoSjinnLidosDaDocumentacao
 import com.chromebrothers.navegador.regras.PedidoDeGeracaoDeImagemViaMcpNaColecao
 import com.chromebrothers.navegador.regras.PedidoDeGeracaoDeVideoViaMcpNaColecao
 import com.chromebrothers.navegador.regras.ResolucaoDoPedidoDeGeracaoParaOMcpDoSjinn
@@ -35,6 +36,15 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
 
     fun listarModelosDeVideoJson(): String = CatalogoDeModelosDeVideoDoSjinnNaColecao.jsonDosItensParaPonte()
 
+    /** Página pública da documentação do Sjinn (lista de modelos e campos de cada um). */
+    fun baixarPaginaDaDocumentacao(url: String): String {
+        val req = Request.Builder().url(url).get().header("User-Agent", "Mozilla/5.0 (Android) ChromeBrothers").build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Documentação do Sjinn: HTTP ${resp.code}")
+            return resp.body?.string().orEmpty()
+        }
+    }
+
     fun gerarVideo(
         prompt: String,
         modelo: String,
@@ -49,6 +59,16 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
             return ResultadoDaGeracaoMcpHiggsfield.Erro(SessaoDaContaSjinnNoAparelho.SEM_SESSAO)
         }
         return try {
+            val modeloEfetivo = modelo.ifBlank {
+                PedidoDeGeracaoDeVideoViaMcpNaColecao.MODELO_PADRAO_DA_COLECAO_SJINN
+            }
+            val lido = ModelosDoSjinnLidosDaDocumentacao.modelo(modeloEfetivo)
+            if (lido != null) {
+                val qtdImagens = referenciasLocais.take(PedidoDeGeracaoDeVideoViaMcpNaColecao.LIMITE_DE_REFERENCIAS)
+                    .count { it.first.isNotEmpty() }
+                ModelosDoSjinnLidosDaDocumentacao.validar(lido, qtdImagens, videosLocais.size)
+                    ?.let { return ResultadoDaGeracaoMcpHiggsfield.Erro(it) }
+            }
             val urlsDeImagem = mutableListOf<String>()
             for ((bytes, nome) in referenciasLocais.take(
                 PedidoDeGeracaoDeVideoViaMcpNaColecao.LIMITE_DE_REFERENCIAS,
@@ -69,12 +89,13 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
             if (prompt.isBlank() && urls.isEmpty()) {
                 return ResultadoDaGeracaoMcpHiggsfield.Erro("Faltou o prompt (ou uma referência).")
             }
-            val modeloEfetivo = modelo.ifBlank {
-                PedidoDeGeracaoDeVideoViaMcpNaColecao.MODELO_PADRAO_DA_COLECAO_SJINN
-            }
-            val toolType = CatalogoDeModelosDeVideoDoSjinnNaColecao.toolTypeDe(modeloEfetivo)
+            val toolType = lido?.toolType ?: CatalogoDeModelosDeVideoDoSjinnNaColecao.toolTypeDe(modeloEfetivo)
             val input = JSONObject(
-                com.chromebrothers.navegador.regras.MontagemDoPedidoDeVideoDoSjinn.montar(
+                if (lido != null) {
+                    ModelosDoSjinnLidosDaDocumentacao.montar(
+                        lido, prompt, aspectRatio, resolution, duracaoSegundos, urlsDeImagem, urlsDeVideo,
+                    )
+                } else com.chromebrothers.navegador.regras.MontagemDoPedidoDeVideoDoSjinn.montar(
                     toolType = toolType,
                     modelo = modeloEfetivo,
                     prompt = prompt,
@@ -132,6 +153,15 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
             return ResultadoDaGeracaoMcpHiggsfield.Erro(SessaoDaContaSjinnNoAparelho.SEM_SESSAO)
         }
         return try {
+            val modeloEfetivo = modelo.ifBlank {
+                PedidoDeGeracaoDeImagemViaMcpNaColecao.MODELO_PADRAO_DA_COLECAO_SJINN
+            }
+            val lido = ModelosDoSjinnLidosDaDocumentacao.modelo(modeloEfetivo)
+            if (lido != null) {
+                val qtd = urlsDeReferencia.size + referenciasLocais.count { it.first.isNotEmpty() }
+                ModelosDoSjinnLidosDaDocumentacao.validar(lido, minOf(qtd, PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS), 0)
+                    ?.let { return ResultadoDaGeracaoMcpHiggsfield.Erro(it) }
+            }
             val urls = urlsDeReferencia.toMutableList()
             for ((bytes, nome) in referenciasLocais.take(
                 PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS,
@@ -143,17 +173,21 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
                     )
                 urls += url
             }
-            val modeloEfetivo = modelo.ifBlank {
-                PedidoDeGeracaoDeImagemViaMcpNaColecao.MODELO_PADRAO_DA_COLECAO_SJINN
-            }
-            val toolType = CatalogoDeModelosDeImagemDoSjinnNaColecao.toolTypeDe(modeloEfetivo)
+            val toolType = lido?.toolType ?: CatalogoDeModelosDeImagemDoSjinnNaColecao.toolTypeDe(modeloEfetivo)
             val resolucao = ResolucaoDoPedidoDeGeracaoParaOMcpDoSjinn.paraApi(resolution)
             val proporcao = aspectRatio.trim().ifBlank { "1:1" }
-            val input = JSONObject()
+            val input = if (lido != null) {
+                JSONObject(
+                    ModelosDoSjinnLidosDaDocumentacao.montar(
+                        lido, prompt, proporcao, resolucao, 0,
+                        urls.take(PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS), emptyList(),
+                    ),
+                )
+            } else JSONObject()
                 .put("prompt", prompt)
                 .put("aspect_ratio", proporcao)
                 .put("resolution", resolucao)
-            if (urls.isNotEmpty()) {
+            if (lido == null && urls.isNotEmpty()) {
                 val arr = JSONArray()
                 urls.take(PedidoDeGeracaoDeImagemViaMcpNaColecao.LIMITE_DE_REFERENCIAS)
                     .forEach { arr.put(it) }

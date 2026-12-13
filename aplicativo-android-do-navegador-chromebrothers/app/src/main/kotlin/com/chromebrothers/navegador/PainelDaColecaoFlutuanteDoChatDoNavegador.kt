@@ -274,6 +274,20 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
             }
         }
 
+        /** Botão "Atualizar modelos" dos geradores. Thread da ponte (fora da principal): rede segura. */
+        @JavascriptInterface
+        fun atualizarModelosGeracao(tipo: String?, mcps: String?): String {
+            val servico = servicoDeGeracaoDeImagemViaMcp
+                ?: return com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+                    .erro("Geração ainda não está pronta.")
+            return try {
+                servico.buscarCatalogosAgora(if (tipo == "video") "video" else "imagem", mcps.orEmpty())
+            } catch (e: Exception) {
+                com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+                    .erro(e.message ?: "Falha ao atualizar a lista de modelos.")
+            }
+        }
+
         /** O componente de vídeo avisa MCPs/modelo atuais; devolve `{ok, aceitaVideo, dica}`. */
         @JavascriptInterface
         fun informarModeloGeracaoVideo(mcps: String?, modelo: String?): String {
@@ -315,6 +329,16 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                 ?: return com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
                     .erro("Geração ainda não está pronta.")
             return servico.limparReferenciaNoIndice(tipoDasReferencias(), i)
+        }
+
+        /** Arrastar uma miniatura de referência para outra posição. */
+        @JavascriptInterface
+        fun moverReferenciaGeracao(de: String?, para: String?): String {
+            val respostas = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+            val servico = servicoDeGeracaoDeImagemViaMcp ?: return respostas.erro("Geração ainda não está pronta.")
+            val i = de?.trim()?.toIntOrNull() ?: return respostas.erro("Índice de referência inválido.")
+            val j = para?.trim()?.toIntOrNull() ?: return respostas.erro("Índice de referência inválido.")
+            return servico.moverReferencia(tipoDasReferencias(), i, j)
         }
 
         /**
