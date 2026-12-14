@@ -1,5 +1,6 @@
 package com.chromebrothers.navegador
 
+import kotlin.math.roundToLong
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -87,12 +88,20 @@ object MontagemDaComposicaoDoProjetoDeVideo {
         val sons = TrilhasDeVideoDoEstudio.sons(projeto).map { (t, pedacos) ->
             val processadores = if (t.volume == 1f) emptyList() else listOf(volume(t.volume))
             val s = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+            var fim = 0L
             pedacos.forEach { pd ->
                 when (pd) {
-                    is TrilhasDeVideoDoEstudio.PedacoDeSom.Silencio -> s.addGap(pd.duracaoMs * 1000)
-                    is TrilhasDeVideoDoEstudio.PedacoDeSom.Trecho -> s.addItem(itemSoDeSom(pd.clipe, processadores))
+                    is TrilhasDeVideoDoEstudio.PedacoDeSom.Silencio -> {
+                        s.addGap(pd.duracaoMs * 1000)
+                        fim += pd.duracaoMs
+                    }
+                    is TrilhasDeVideoDoEstudio.PedacoDeSom.Trecho -> {
+                        s.addItem(itemSoDeSom(pd.clipe, processadores))
+                        fim += pd.clipe.duracaoNaLinhaMs
+                    }
                 }
             }
+            completarAte(s, fim, total)
             s.build()
         }
         // Trilhas de áudio: uma sequência só de áudio por faixa, com silêncio entre os blocos.
@@ -100,15 +109,31 @@ object MontagemDaComposicaoDoProjetoDeVideo {
             .pedacosDasFaixas(projeto, total)
             .map { pedacos ->
                 val faixa = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+                var fim = 0L
                 pedacos.forEach { pedaco ->
                     when (pedaco) {
-                        is PedacoDaFaixaDeAudio.Silencio -> faixa.addGap(pedaco.duracaoMs * 1000)
-                        is PedacoDaFaixaDeAudio.Trecho -> faixa.addItem(itemDeAudio(pedaco))
+                        is PedacoDaFaixaDeAudio.Silencio -> {
+                            faixa.addGap(pedaco.duracaoMs * 1000)
+                            fim += pedaco.duracaoMs
+                        }
+                        is PedacoDaFaixaDeAudio.Trecho -> {
+                            faixa.addItem(itemDeAudio(pedaco))
+                            fim += ((pedaco.fimMs - pedaco.inicioMs) / pedaco.audio.velocidade.toDouble()).roundToLong()
+                        }
                     }
                 }
+                completarAte(faixa, fim, total)
                 faixa.build()
             }
         return Composition.Builder(listOf(sequencia) + sons + faixasDeAudio).build()
+    }
+
+    /**
+     * Sequência de som que acaba antes do vídeo: o resto vira silêncio. Sem isso, com a agulha depois do
+     * fim dela, o CompositionPlayer fica esperando essa sequência e o play não começa.
+     */
+    private fun completarAte(s: EditedMediaItemSequence.Builder, fimMs: Long, totalMs: Long) {
+        if (totalMs - fimMs > 1) s.addGap((totalMs - fimMs) * 1000)
     }
 
     private fun itemPreto(duracaoMs: Long, efeitos: List<Effect>): EditedMediaItem {

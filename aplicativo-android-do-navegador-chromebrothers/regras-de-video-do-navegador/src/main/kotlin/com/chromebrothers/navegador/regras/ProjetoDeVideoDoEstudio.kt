@@ -184,11 +184,20 @@ object EdicaoDoProjetoDeVideoDoEstudio {
     }
 
     /**
-     * Novo início/fim (ms do arquivo), dentro do arquivo e com a duração mínima. Sem ímã, aparar o início
-     * mexe a posição junto (o fim fica parado) e não entra no clipe de antes; com ímã, o começo fica parado
-     * e os seguintes da trilha andam junto com o fim.
+     * Novo início/fim (ms do arquivo), dentro do arquivo e com a duração mínima. A borda da esquerda anda
+     * junto com o dedo (o fim fica parado) e não entra no clipe de antes; se o dedo passar dele, o clipe
+     * cresce para a direita. Com [ima], ao encolher pela esquerda o vão aberto se fecha: o clipe e os
+     * seguintes da trilha andam para trás; [arrastando]: ainda no meio do gesto, o vão fica à mostra para a
+     * borda acompanhar o dedo (fecha quando soltar). Pela direita, com ímã os seguintes acompanham o fim.
      */
-    fun aparar(p: ProjetoDeVideoDoEstudio, indice: Int, inicioMs: Long? = null, fimMs: Long? = null, ima: Boolean = true): ProjetoDeVideoDoEstudio {
+    fun aparar(
+        p: ProjetoDeVideoDoEstudio,
+        indice: Int,
+        inicioMs: Long? = null,
+        fimMs: Long? = null,
+        ima: Boolean = true,
+        arrastando: Boolean = false,
+    ): ProjetoDeVideoDoEstudio {
         val c = p.clipes.getOrNull(indice) ?: return p
         val v = c.velocidade.toDouble()
         val maximo = if (c.ehImagem) DURACAO_MAXIMA_DA_IMAGEM_MS else c.duracaoDaFonteMs
@@ -196,17 +205,19 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         var fim = c.fimMs
         var posicao = c.posicaoMs
         if (inicioMs != null) {
-            var menor = 0L
-            if (!ima) {
-                // Não passa do começo da linha do tempo nem do fim do clipe de antes na trilha.
-                val antes = p.clipes.filter { it.trilha == c.trilha && it.id != c.id && it.fimNaLinhaMs <= c.posicaoMs }.maxOfOrNull { it.fimNaLinhaMs } ?: 0L
-                menor = maxOf(0L, c.inicioMs - ((c.posicaoMs - antes) * v).roundToLong())
-            }
+            // Não passa do começo da linha do tempo nem do fim do clipe de antes na trilha.
+            val antes = p.clipes.filter { it.trilha == c.trilha && it.id != c.id && it.fimNaLinhaMs <= c.posicaoMs }.maxOfOrNull { it.fimNaLinhaMs } ?: 0L
+            val menor = if (ima) 0L else maxOf(0L, c.inicioMs - ((c.posicaoMs - antes) * v).roundToLong())
             inicio = inicioMs.coerceIn(menor, (fim - DURACAO_MINIMA_MS).coerceAtLeast(menor))
-            if (!ima) posicao = (c.posicaoMs + ((inicio - c.inicioMs) / v).roundToLong()).coerceAtLeast(0L)
+            val alvo = c.posicaoMs + ((inicio - c.inicioMs) / v).roundToLong()
+            posicao = when {
+                inicio > c.inicioMs && ima && !arrastando -> c.posicaoMs
+                else -> alvo.coerceAtLeast(antes)
+            }
         }
         if (fimMs != null) fim = fimMs.coerceIn((inicio + DURACAO_MINIMA_MS).coerceAtMost(maximo), maximo)
         val r = trocar(p, indice, c.copy(inicioMs = inicio, fimMs = fim, posicaoMs = posicao))
+        // Durante o gesto, encolher pela esquerda não puxa ninguém (o fim fica parado).
         return acompanharTamanho(r, c, indice, ima)
     }
 

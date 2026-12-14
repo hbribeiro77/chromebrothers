@@ -66,6 +66,22 @@ class TesteDoProjetoDeVideoDoEstudio {
     }
 
     @Test
+    fun comImaABordaDaEsquerdaAcompanhaODedoEOVaoFechaAoSoltar() {
+        // No meio do gesto: a borda anda para 1 s (o fim e b ficam parados).
+        val g = E.aparar(projeto, 0, inicioMs = 1_000, ima = true, arrastando = true)
+        assertEquals(1_000L to 4_000L, g.clipes[0].posicaoMs to g.clipes[1].posicaoMs)
+        // Esticar pela esquerda num vão: a borda entra no vão, ninguém anda.
+        val comVao = E.aparar(projeto, 0, inicioMs = 1_000, ima = false)
+        val r = E.aparar(comVao, 0, inicioMs = 500, ima = true)
+        assertEquals(500L to 4_000L, r.clipes[0].posicaoMs to r.clipes[1].posicaoMs)
+        // Sem vão antes: cresce para a direita e empurra b.
+        val cheio = E.aparar(r, 0, inicioMs = 0, ima = true)
+        val maisAinda = E.aparar(E.aparar(projeto, 0, inicioMs = 1_000, ima = true), 0, inicioMs = 0, ima = true)
+        assertEquals(0L to 4_000L, cheio.clipes[0].posicaoMs to cheio.clipes[1].posicaoMs)
+        assertEquals(0L to 4_000L, maisAinda.clipes[0].posicaoMs to maisAinda.clipes[1].posicaoMs)
+    }
+
+    @Test
     fun semImaFicaOVaoMasNinguemPassaPorCima() {
         // Encurtar o fim deixa o vão; o começo anda (o fim fica parado).
         assertEquals(4_000, E.aparar(projeto, 0, fimMs = 3_000, ima = false).clipes[1].posicaoMs)

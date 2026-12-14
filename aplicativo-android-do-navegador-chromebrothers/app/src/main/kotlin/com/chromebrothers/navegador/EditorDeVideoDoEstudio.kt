@@ -140,7 +140,7 @@ class EditorDeVideoDoEstudio(
                 // Sempre a partir do começo do gesto: quem saiu da frente volta se o clipe encolher de novo.
                 val base = aparandoDesde ?: projeto.also { aparandoDesde = it }
                 // Os áudios vinculados andam junto já durante o gesto.
-                projeto = EA.acompanharClipes(base, E.aparar(base, indice, inicioMs, fimMs, linha.ima))
+                projeto = EA.acompanharClipes(base, E.aparar(base, indice, inicioMs, fimMs, linha.ima, arrastando = true))
                 atualizarTempo()
                 return projeto
             }
@@ -148,7 +148,12 @@ class EditorDeVideoDoEstudio(
             override fun aoTerminarDeAparar(indice: Int, noInicio: Boolean) {
                 val antes = aparandoDesde ?: return
                 aparandoDesde = null
-                val depois = projeto
+                // Ao soltar, com ímã, o vão aberto pela esquerda se fecha.
+                val agora = projeto.clipes.getOrNull(indice)
+                val depois = if (agora == null) projeto else EA.acompanharClipes(
+                    antes,
+                    E.aparar(antes, indice, agora.inicioMs.takeIf { noInicio }, agora.fimMs.takeUnless { noInicio }, linha.ima),
+                )
                 projeto = antes
                 aplicar(depois, posicaoMs = linha.posicaoMs)
             }
