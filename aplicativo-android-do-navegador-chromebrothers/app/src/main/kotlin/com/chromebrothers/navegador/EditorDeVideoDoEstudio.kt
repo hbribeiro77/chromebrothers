@@ -36,6 +36,7 @@ import com.chromebrothers.navegador.regras.AudioDoProjetoDeVideo
 import com.chromebrothers.navegador.LinhaDoTempoDoEditorDeVideo.AcaoDoCabecalho
 import com.chromebrothers.navegador.regras.ClipeDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.TrilhasDeVideoDoEstudio as V
+import com.chromebrothers.navegador.regras.SelecaoDoProjetoDeVideoDoEstudio as S
 import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.MovimentoDaMidiaGeradaParaAGaleria
@@ -116,6 +117,11 @@ class EditorDeVideoDoEstudio(
     /** Fileiras de ferramentas: a dos clipes some quando um bloco de áudio está selecionado. */
     private var fileiraDosClipes: View? = null
     private var fileiraDoAudio: View? = null
+    private var fileiraDaSelecao: View? = null
+    private val contagemDaSelecao by lazy { TextView(activity) }
+    private val botoesDoLote = mutableListOf<View>()
+    /** Lote sendo arrastado: o projeto do começo do gesto. */
+    private var loteDesde: ProjetoDeVideoDoEstudio? = null
     private var botaoJuntarAudio: View? = null
 
     init {
@@ -159,6 +165,23 @@ class EditorDeVideoDoEstudio(
             }
 
             override fun aoSelecionarAudio(indice: Int?) = atualizarFerramentas()
+
+            override fun aoMarcar(marcados: com.chromebrothers.navegador.regras.SelecaoDoEstudio) = atualizarFerramentas()
+
+            override fun aoMoverLote(deltaMs: Long): ProjetoDeVideoDoEstudio {
+                val base = loteDesde ?: projeto.also { loteDesde = it }
+                projeto = EA.acompanharClipes(base, S.mover(base, linha.marcados, deltaMs))
+                atualizarTempo()
+                return projeto
+            }
+
+            override fun aoTerminarDeMoverLote() {
+                val antes = loteDesde ?: return
+                loteDesde = null
+                val depois = projeto
+                projeto = antes
+                aplicar(depois, posicaoMs = linha.posicaoMs)
+            }
 
             override fun aoSegurarAudio(indice: Int) = escolherSeparacaoDeSons(indice)
 
@@ -231,6 +254,7 @@ class EditorDeVideoDoEstudio(
         desfazer.clear()
         refazer.clear()
         linha.selecionado = null
+        linha.multipla = false
         linha.projeto = inicial
         linha.definirPosicao(0)
         vista.visibility = View.VISIBLE
@@ -252,9 +276,33 @@ class EditorDeVideoDoEstudio(
     }
 
     fun voltar() {
+        // Tirou todos os clipes de um projeto que já existia: só apaga se a pessoa confirmar.
+        val id = idDoProjeto
+        if (id != null && projeto.clipes.isEmpty() && gravacaoDosProjetos.instante(id) > 0L) {
+            confirmarProjetoVazio(id)
+            return
+        }
+        fecharEVoltar()
+    }
+
+    private fun fecharEVoltar() {
         fechar()
         aoVoltar()
         trabalho.execute { principal.post { aoProjetoGuardado() } }
+    }
+
+    private fun confirmarProjetoVazio(id: String) {
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_projeto_vazio_titulo))
+        modal.mensagem(activity.getString(R.string.estudio_projeto_vazio_mensagem))
+        modal.botao(activity.getString(R.string.estudio_projeto_vazio_apagar), ModalEscuroDoNavegador.Botao.DESTRUTIVO) {
+            principal.removeCallbacks(gravacaoAgendada)
+            trabalho.execute { gravacaoDosProjetos.apagar(id) }
+            fecharEVoltar()
+        }
+        modal.botao(activity.getString(R.string.estudio_projeto_vazio_desfazer), ModalEscuroDoNavegador.Botao.PRINCIPAL) {
+            while (projeto.clipes.isEmpty() && desfazer.isNotEmpty()) desfazer()
+        }
+        modal.mostrar()
     }
 
     /** A aba do Estúdio saiu de vista: a prévia para. */
@@ -467,6 +515,7 @@ class EditorDeVideoDoEstudio(
         linha.projeto = novo
         linha.audioSelecionado = audio?.takeIf { it in novo.audios.indices && selecionar == null }
         linha.selecionado = selecionar?.takeIf { it in novo.clipes.indices }
+        if (linha.multipla) linha.marcados = S.limpar(novo, linha.marcados)
         linha.definirPosicao(posicaoMs)
         reconstruirPrevia(linha.posicaoMs)
         atualizarTudo()
@@ -631,10 +680,9 @@ class EditorDeVideoDoEstudio(
         val id = idDoProjeto ?: return
         val retrato = projeto
         trabalho.execute {
-            if (retrato.clipes.isEmpty()) {
-                gravacaoDosProjetos.apagar(id)
-                return@execute
-            }
+            // Vazio não grava nem apaga: o arquivo fica com o último estado que tinha clipe (apagar só
+            // com a confirmação de [voltar]). Projeto novo que nunca teve clipe nem chega a existir.
+            if (retrato.clipes.isEmpty()) return@execute
             val capa = retrato.clipes.minBy { it.posicaoMs }.let {
                 if (it.ehImagem) decodificarReduzida(File(Uri.parse(it.uri).path.orEmpty()), 480) else quadro(it.uri, it.inicioMs, 480)
             }
@@ -1176,8 +1224,19 @@ class EditorDeVideoDoEstudio(
             it.alpha = if (tem) 1f else 0.35f
         }
         val audio = linha.audioSelecionado
-        fileiraDosClipes?.visibility = if (audio == null) View.VISIBLE else View.GONE
-        fileiraDoAudio?.visibility = if (audio != null) View.VISIBLE else View.GONE
+        val varios = linha.multipla
+        fileiraDosClipes?.visibility = if (audio == null && !varios) View.VISIBLE else View.GONE
+        fileiraDoAudio?.visibility = if (audio != null && !varios) View.VISIBLE else View.GONE
+        fileiraDaSelecao?.visibility = if (varios) View.VISIBLE else View.GONE
+        if (varios) {
+            val n = linha.marcados.tamanho
+            contagemDaSelecao.text = if (n == 0) activity.getString(R.string.estudio_nenhum_marcado)
+            else activity.resources.getQuantityString(R.plurals.estudio_selecionados, n, n)
+            botoesDoLote.forEach {
+                it.isEnabled = n > 0
+                it.alpha = if (n > 0) 1f else 0.35f
+            }
+        }
         botaoJuntarAudio?.visibility = if (audio != null && EA.podeJuntar(projeto, audio)) View.VISIBLE else View.GONE
         val vinculado = audio?.let { projeto.audios.getOrNull(it)?.vinculado } == true
         botaoVinculo?.text = activity.getString(if (vinculado) R.string.estudio_desvincular else R.string.estudio_vincular)
@@ -1248,6 +1307,7 @@ class EditorDeVideoDoEstudio(
         }
         ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_adicionar)) { escolherClipe() })
         ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_adicionar_audio)) { escolherAudioDoAparelho() })
+        ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_selecionar_varios)) { entrarNoModoDeVarios() })
         fun ferramenta(rotulo: Int, acao: (View) -> Unit) {
             val b = botaoDeTexto(activity.getString(rotulo), aoToque = acao)
             ferramentasQuePrecisamDeClipe += b
@@ -1294,6 +1354,75 @@ class EditorDeVideoDoEstudio(
         fileiraDosClipes = rolagemDosClipes
         vista.addView(rolagemDosClipes)
         vista.addView(montarFerramentasDoAudio().also { fileiraDoAudio = it })
+        vista.addView(montarFerramentasDaSelecao().also { fileiraDaSelecao = it })
+    }
+
+    // ---- modo de vários ----
+
+    private fun entrarNoModoDeVarios() {
+        val marcados = com.chromebrothers.navegador.regras.SelecaoDoEstudio(
+            clipes = linha.selecionado?.let { projeto.clipes.getOrNull(it)?.id }?.let { setOf(it) }.orEmpty(),
+            audios = linha.audioSelecionado?.let { projeto.audios.getOrNull(it)?.id }?.let { setOf(it) }.orEmpty(),
+        )
+        linha.selecionado = null
+        linha.audioSelecionado = null
+        linha.multipla = true
+        linha.marcados = S.comVinculados(projeto, marcados)
+        atualizarFerramentas()
+    }
+
+    private fun sairDoModoDeVarios() {
+        linha.multipla = false
+        atualizarFerramentas()
+    }
+
+    private fun montarFerramentasDaSelecao(): View {
+        val fileira = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(10))
+        }
+        fileira.addView(botaoDeTexto(activity.getString(R.string.estudio_concluir), destaque = true) { sairDoModoDeVarios() })
+        contagemDaSelecao.setTextColor(Color.parseColor("#F5C518"))
+        contagemDaSelecao.textSize = 14f
+        contagemDaSelecao.setPadding(dp(4), 0, dp(12), 0)
+        fileira.addView(contagemDaSelecao)
+        fileira.addView(botaoDeTexto(activity.getString(R.string.estudio_marcar_depois_da_agulha)) {
+            linha.marcados = S.depoisDe(projeto, linha.posicaoMs)
+            atualizarFerramentas()
+        })
+        fun lote(rotulo: Int, acao: () -> Unit) {
+            val b = botaoDeTexto(activity.getString(rotulo)) { acao() }
+            botoesDoLote += b
+            fileira.addView(b)
+        }
+        lote(R.string.estudio_desmarcar_tudo) {
+            linha.marcados = com.chromebrothers.navegador.regras.SelecaoDoEstudio()
+            atualizarFerramentas()
+        }
+        lote(R.string.estudio_dividir) {
+            val novo = S.dividir(projeto, linha.marcados, linha.posicaoMs) { novoIdDeClipe() }
+            if (novo == null) Toast.makeText(activity, R.string.estudio_dividir_lote_fora, Toast.LENGTH_SHORT).show()
+            else aplicar(novo, selecionar = null, audio = null)
+        }
+        lote(R.string.estudio_duplicar) {
+            val (novo, copias) = S.duplicar(projeto, linha.marcados) { novoIdDeClipe() }
+            aplicar(novo, selecionar = null, audio = null)
+            linha.marcados = S.comVinculados(projeto, S.limpar(projeto, copias))
+            atualizarFerramentas()
+        }
+        lote(R.string.estudio_audio) { aplicar(S.alternarSom(projeto, linha.marcados), selecionar = null, audio = null) }
+        lote(R.string.estudio_excluir_clipe) {
+            val marcados = linha.marcados
+            linha.marcados = com.chromebrothers.navegador.regras.SelecaoDoEstudio()
+            aplicar(S.excluir(projeto, marcados, linha.ima), selecionar = null, audio = null)
+            atualizarFerramentas()
+        }
+        return HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(fileira)
+        }
     }
 
     // ---- faixa de áudio ----

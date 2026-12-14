@@ -51,6 +51,12 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         fun aoApararAudio(indice: Int, inicioMs: Long?, fimMs: Long?): ProjetoDeVideoDoEstudio
         /** Soltou o bloco (depois de mover ou aparar). */
         fun aoTerminarDeMexerNoAudio(indice: Int)
+        /** Modo de vários: o conjunto marcado mudou. */
+        fun aoMarcar(marcados: com.chromebrothers.navegador.regras.SelecaoDoEstudio) = Unit
+        /** Arrastando o lote marcado: devolve o projeto com ele andado [deltaMs] desde o começo do gesto. */
+        fun aoMoverLote(deltaMs: Long): ProjetoDeVideoDoEstudio? = null
+        /** Soltou o lote. */
+        fun aoTerminarDeMoverLote() = Unit
         /** Toque longo num bloco de áudio (já fica selecionado). */
         fun aoSegurarAudio(indice: Int) = Unit
         /** Tentou arrastar um bloco vinculado ao vídeo (ele não sai do lugar). */
@@ -132,6 +138,32 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
 
     /** Posicionamento magnético ao arrastar/aparar (ver [ImaDaLinhaDoTempoDoEstudio]). */
     var ima = true
+
+    /** Modo de vários: o toque marca/desmarca, e arrastar um marcado leva o lote todo no tempo. */
+    var multipla = false
+        set(valor) {
+            field = valor
+            if (!valor) marcados = com.chromebrothers.navegador.regras.SelecaoDoEstudio()
+            invalidate()
+        }
+    var marcados = com.chromebrothers.navegador.regras.SelecaoDoEstudio()
+        set(valor) {
+            field = valor
+            invalidate()
+        }
+    private var movendoLote = false
+    private var mexeuNoLote = false
+    private val tintaDoMarcado by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * d
+        color = Color.parseColor("#F5C518")
+    } }
+    /** Áudio marcado: rosa, para não confundir com o vídeo (amarelo). */
+    private val tintaDoAudioMarcado by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * d
+        color = Color.parseColor("#FF8AD8")
+    } }
 
     /** Onde a borda grudou (linha de guia enquanto arrasta). */
     private var guiaMs: Long? = null
@@ -549,6 +581,14 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             // O que está sendo levado para outra trilha vai por cima de tudo (desenhado no fim).
             if (destino == null || i != audioSelecionado) desenharBloco(canvas, i, a)
         }
+        if (multipla) {
+            audios.forEachIndexed { i, a ->
+                if (a.id !in marcados.audios) return@forEachIndexed
+                val topo = topoDoBloco(i)
+                retangulo.set(xDe(a.posicaoMs) + 1.5f * d, topo + 1.5f * d, xDe(a.fimNaLinhaMs) - 1.5f * d, topo + alturaDoAudio - 1.5f * d)
+                canvas.drawRoundRect(retangulo, raio / 2, raio / 2, tintaDoAudioMarcado)
+            }
+        }
         audioSelecionado?.let { i ->
             val a = audios.getOrNull(i) ?: return@let
             val topo = topoDoBloco(i)
@@ -651,6 +691,14 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
                 val topo = topoDaLinhaDeVideo(k)
                 retangulo.set(larguraDoCabecalho, topo, width.toFloat(), topo + alturaDoClipe)
                 canvas.drawRect(retangulo, tintaDoEscondido)
+            }
+        }
+        if (multipla) {
+            projeto.clipes.forEachIndexed { k, cl ->
+                if (cl.id !in marcados.clipes) return@forEachIndexed
+                val topo = topoDaLinhaDeVideo(linhaDoClipe(k))
+                retangulo.set(xDe(cl.posicaoMs) + 1.5f * d, topo + 1.5f * d, xDe(cl.fimNaLinhaMs) - 1.5f * d, topo + alturaDoClipe - 1.5f * d)
+                canvas.drawRoundRect(retangulo, raio, raio, tintaDoMarcado)
             }
         }
         val i = selecionado
@@ -1032,6 +1080,14 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
+            if (multipla) {
+                audioEm(e.x, e.y)?.let { i -> marcados = marcados.alternarAudio(projeto.audios[i].id) }
+                    ?: clipeEm(e.x, e.y)?.let { i ->
+                        marcados = com.chromebrothers.navegador.regras.SelecaoDoProjetoDeVideoDoEstudio.alternarClipe(projeto, marcados, projeto.clipes[i].id)
+                    }
+                ouvinte?.aoMarcar(marcados)
+                return true
+            }
             val ms = msDe(e.x)
             if (e.y >= topoDoAudio - espacoEntreFaixas) {
                 val faixa = ((e.y - topoDoAudio) / (alturaDoAudio + espacoEntreFaixas)).toInt().coerceAtLeast(0)
@@ -1124,6 +1180,56 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
                 naColuna = false
             }
         }
+        return true
+    }
+
+    // ---- modo de vários ----
+
+    /** Bloco de áudio sob o ponto. */
+    private fun audioEm(x: Float, y: Float): Int? {
+        if (y < topoDoAudio - espacoEntreFaixas) return null
+        val faixa = ((y - topoDoAudio) / (alturaDoAudio + espacoEntreFaixas)).toInt().coerceAtLeast(0)
+        return blocoEm(msDe(x), faixa)
+    }
+
+    private fun marcadoEm(x: Float, y: Float): Boolean {
+        audioEm(x, y)?.let { return projeto.audios[it].id in marcados.audios }
+        clipeEm(x, y)?.let { return projeto.clipes[it].id in marcados.clipes }
+        return false
+    }
+
+    /** Arrastar um marcado leva o lote; o resto (tocar, rolar, pinça) segue como sempre. */
+    private fun toqueNoModoDeVarios(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                mexeuNoLote = false
+                movendoLote = !marcados.vazia && marcadoEm(event.x, event.y)
+                if (!movendoLote) ouvinte?.aoComecarANavegar()
+            }
+            MotionEvent.ACTION_MOVE -> if (movendoLote) {
+                val dx = event.x - xAoComecar
+                if (!mexeuNoLote && abs(dx) <= 6f * d) return true
+                if (!mexeuNoLote) {
+                    mexeuNoLote = true
+                    rolagem.forceFinished(true)
+                    cancelarGestos(event)
+                }
+                ouvinte?.aoMoverLote((dx / pxPorMs).roundToLong())?.let { projeto = it }
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (movendoLote) {
+                movendoLote = false
+                if (mexeuNoLote) {
+                    mexeuNoLote = false
+                    ouvinte?.aoTerminarDeMoverLote()
+                    invalidate()
+                    return true
+                }
+            }
+        }
+        pinca.onTouchEvent(event)
+        if (!pinca.isInProgress) gestos.onTouchEvent(event)
         return true
     }
 
@@ -1226,6 +1332,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             xAoComecar = event.x
             yAoComecar = event.y
         }
+        if (multipla) return toqueNoModoDeVarios(event)
         acompanharToqueLongo(event)
         if (toqueNoVideo(event)) return true
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) guiaMs = null
