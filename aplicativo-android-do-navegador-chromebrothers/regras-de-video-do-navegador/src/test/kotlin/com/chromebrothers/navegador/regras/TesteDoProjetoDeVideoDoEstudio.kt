@@ -82,6 +82,20 @@ class TesteDoProjetoDeVideoDoEstudio {
     }
 
     @Test
+    fun quadroAQuadroAndaUmQuadroDoArquivo() {
+        val qps = { _: ClipeDoProjetoDeVideo -> 24f }
+        // 24 qps: quadros em 0, 41,67, 83,33 ms… (o seek vai para o começo arredondado para cima).
+        assertEquals(42L, E.quadroVizinho(projeto, 0, +1, qps))
+        assertEquals(84L, E.quadroVizinho(projeto, 42, +1, qps))
+        assertEquals(42L, E.quadroVizinho(projeto, 84, -1, qps))
+        assertEquals(0L, E.quadroVizinho(projeto, 42, -1, qps))
+        assertEquals(0L, E.quadroVizinho(projeto, 0, -1, qps))
+        // Sem saber o qps: 30.
+        assertEquals(34L, E.quadroVizinho(projeto, 0, +1) { null })
+        assertEquals(12, E.quadroNoSegundo(projeto, 1_510, qps))
+    }
+
+    @Test
     fun semImaFicaOVaoMasNinguemPassaPorCima() {
         // Encurtar o fim deixa o vão; o começo anda (o fim fica parado).
         assertEquals(4_000, E.aparar(projeto, 0, fimMs = 3_000, ima = false).clipes[1].posicaoMs)

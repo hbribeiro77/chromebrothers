@@ -237,6 +237,7 @@ class EditorDeVideoDoEstudio(
         criarPlayer()
         reconstruirPrevia(0)
         atualizarTudo()
+        lerQuadrosPorSegundo()
         if (inicial.clipes.isEmpty()) principal.post { escolherClipe() }
     }
 
@@ -271,7 +272,7 @@ class EditorDeVideoDoEstudio(
                 botaoTocar.setImageResource(
                     if (isPlaying) R.drawable.icone_de_pausa_do_player_de_video else R.drawable.icone_de_reproduzir_do_player_de_video,
                 )
-                if (isPlaying) acompanharReproducao()
+                if (isPlaying) acompanharReproducao() else atualizarTempo()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -470,6 +471,89 @@ class EditorDeVideoDoEstudio(
         reconstruirPrevia(linha.posicaoMs)
         atualizarTudo()
         agendarGravacao()
+        lerQuadrosPorSegundo()
+    }
+
+    // ---- quadro a quadro ----
+
+    /** Quadros por segundo de cada arquivo de vídeo do projeto (lidos uma vez, fora da tela). */
+    private val quadrosPorSegundo = java.util.concurrent.ConcurrentHashMap<String, Float>()
+
+    private fun lerQuadrosPorSegundo() {
+        val faltam = projeto.clipes.filter { !it.ehImagem && !quadrosPorSegundo.containsKey(it.uri) }.map { it.uri }.distinct()
+        if (faltam.isEmpty()) return
+        trabalho.execute {
+            faltam.forEach { uri ->
+                val qps = runCatching {
+                    val extrator = android.media.MediaExtractor()
+                    try {
+                        if (uri.startsWith("content:")) extrator.setDataSource(activity, Uri.parse(uri), null)
+                        else extrator.setDataSource(Uri.parse(uri).path.orEmpty())
+                        (0 until extrator.trackCount).map { extrator.getTrackFormat(it) }
+                            .firstOrNull { it.getString(android.media.MediaFormat.KEY_MIME).orEmpty().startsWith("video/") }
+                            ?.takeIf { it.containsKey(android.media.MediaFormat.KEY_FRAME_RATE) }
+                            ?.let { f ->
+                                runCatching { f.getInteger(android.media.MediaFormat.KEY_FRAME_RATE).toFloat() }
+                                    .getOrElse { f.getFloat(android.media.MediaFormat.KEY_FRAME_RATE) }
+                            }
+                    } finally {
+                        extrator.release()
+                    }
+                }.getOrNull()?.takeIf { it in 1f..240f } ?: E.QPS_PADRAO
+                quadrosPorSegundo[uri] = qps
+            }
+            principal.post { if (estaAberto()) atualizarTempo() }
+        }
+    }
+
+    private fun qpsDe(c: ClipeDoProjetoDeVideo): Float? = quadrosPorSegundo[c.uri]
+
+    /** Um quadro para a frente (+1) ou para trás (-1); pausa se estiver tocando. */
+    private fun andarUmQuadro(direcao: Int) {
+        if (projeto.clipes.isEmpty()) return
+        val p = player
+        if (p?.isPlaying == true) p.pause()
+        val ms = E.quadroVizinho(projeto, linha.posicaoMs, direcao, ::qpsDe)
+        linha.definirPosicao(ms)
+        principal.removeCallbacks(aplicarSeekPendente)
+        seekPendenteMs = null
+        p?.setScrubbingModeEnabled(false)
+        p?.seekTo(linha.posicaoMs)
+        atualizarTempo()
+    }
+
+    /** Botão de quadro: um toque anda um quadro; segurando, repete. */
+    private fun botaoDeQuadro(rotulo: String, descricao: Int, direcao: Int) = TextView(activity).apply {
+        text = rotulo
+        setTextColor(Color.parseColor("#F4F7FB"))
+        textSize = 15f
+        gravity = Gravity.CENTER
+        contentDescription = activity.getString(descricao)
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        val toque = android.util.TypedValue()
+        activity.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, toque, true)
+        setBackgroundResource(toque.resourceId)
+        val repetir = object : Runnable {
+            override fun run() {
+                andarUmQuadro(direcao)
+                principal.postDelayed(this, 90L)
+            }
+        }
+        setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    v.isPressed = true
+                    andarUmQuadro(direcao)
+                    principal.postDelayed(repetir, 450L)
+                }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                    v.isPressed = false
+                    principal.removeCallbacks(repetir)
+                    if (e.actionMasked == android.view.MotionEvent.ACTION_UP) v.performClick()
+                }
+            }
+            true
+        }
     }
 
     private fun desfazer() {
@@ -1100,7 +1184,10 @@ class EditorDeVideoDoEstudio(
     }
 
     private fun atualizarTempo() {
-        tempo.text = "${LinhaDoTempoDoEditorDeVideo.tempo(linha.posicaoMs)} / ${LinhaDoTempoDoEditorDeVideo.tempo(E.duracaoTotalMs(projeto))}"
+        // Pausado: o quadro dentro do segundo, para os ajustes finos.
+        val quadro = if (player?.isPlaying == true || projeto.clipes.isEmpty()) "" else
+            " +%02dq".format(E.quadroNoSegundo(projeto, linha.posicaoMs, ::qpsDe))
+        tempo.text = "${LinhaDoTempoDoEditorDeVideo.tempo(linha.posicaoMs)}$quadro / ${LinhaDoTempoDoEditorDeVideo.tempo(E.duracaoTotalMs(projeto))}"
         if (linha.selecionado == null) atualizarFerramentas()
     }
 
@@ -1143,7 +1230,9 @@ class EditorDeVideoDoEstudio(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(4), dp(16), 0)
         }
+        controles.addView(botaoDeQuadro("◀|", R.string.estudio_quadro_anterior, -1))
         controles.addView(botaoTocar)
+        controles.addView(botaoDeQuadro("|▶", R.string.estudio_proximo_quadro, +1))
         tempo.setTextColor(Color.parseColor("#C5CAD3"))
         tempo.textSize = 13f
         tempo.typeface = android.graphics.Typeface.MONOSPACE

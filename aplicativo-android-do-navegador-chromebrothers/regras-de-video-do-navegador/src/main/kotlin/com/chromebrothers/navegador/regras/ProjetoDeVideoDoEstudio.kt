@@ -276,6 +276,38 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         return trocar(base, indice, movido.copy(trilha = alvo))
     }
 
+    /** Quadros por segundo quando não se sabe (vão preto, imagem parada, arquivo sem a informação). */
+    const val QPS_PADRAO = 30f
+
+    /**
+     * Instante (ms na linha) do quadro vizinho ao que aparece em [msGlobal]: [direcao] +1 o seguinte,
+     * -1 o anterior. Os quadros são os do arquivo do clipe que aparece ali ([qps] dele); o instante é o
+     * começo do quadro arredondado para cima, para o seek cair nele e não no de antes.
+     */
+    fun quadroVizinho(p: ProjetoDeVideoDoEstudio, msGlobal: Long, direcao: Int, qps: (ClipeDoProjetoDeVideo) -> Float?): Long {
+        val total = duracaoTotalMs(p)
+        val pos = localizar(p, msGlobal)
+        val c = pos?.let { p.clipes[it.indice] }?.takeIf { !it.ehImagem }
+        val q = c?.let { qps(it) }?.takeIf { it > 0f } ?: QPS_PADRAO
+        val v = (c?.velocidade ?: 1f).toDouble()
+        val passo = { kotlin.math.ceil(1000.0 / q / v).toLong() }
+        if (c == null || pos == null) return (msGlobal + direcao * passo()).coerceIn(0L, total)
+        val quadro = kotlin.math.floor(pos.msNaFonte * q / 1000.0 + 1e-6).toLong() + direcao
+        val naFonte = kotlin.math.ceil(quadro * 1000.0 / q).toLong()
+        if (naFonte < c.inicioMs || naFonte >= c.fimMs) return (msGlobal + direcao * passo()).coerceIn(0L, total)
+        val alvo = c.posicaoMs + kotlin.math.ceil((naFonte - c.inicioMs) / v).toLong()
+        // Arredondar pode deixar no mesmo lugar: anda pelo menos 1 ms no sentido pedido.
+        val andou = if (direcao > 0) maxOf(alvo, msGlobal + 1) else minOf(alvo, msGlobal - 1)
+        return andou.coerceIn(0L, total)
+    }
+
+    /** Número do quadro (dentro do segundo da linha) em [msGlobal], para mostrar junto do tempo. */
+    fun quadroNoSegundo(p: ProjetoDeVideoDoEstudio, msGlobal: Long, qps: (ClipeDoProjetoDeVideo) -> Float?): Int {
+        val c = localizar(p, msGlobal)?.let { p.clipes[it.indice] }?.takeIf { !it.ehImagem }
+        val q = c?.let { qps(it) }?.takeIf { it > 0f } ?: QPS_PADRAO
+        return kotlin.math.floor((msGlobal % 1000) * q / 1000.0 + 1e-6).toInt()
+    }
+
     /** Razão largura/altura do vídeo final (null: sem como saber ainda). */
     fun razaoDeSaida(p: ProjetoDeVideoDoEstudio): Float? {
         p.proporcao.razao?.let { return it }

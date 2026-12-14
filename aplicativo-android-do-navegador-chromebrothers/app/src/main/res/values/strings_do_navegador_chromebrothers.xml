@@ -295,6 +295,8 @@
     <string name="estudio_vai_para_trilha_nova_acima">Esse trecho já tem vídeo: vai para uma trilha nova acima</string>
     <string name="estudio_foi_para_trilha_nova_acima">Esse trecho já tinha vídeo: o clipe foi para uma trilha nova acima</string>
     <string name="estudio_trilha_de_video_nova_acima">Nova trilha de vídeo acima</string>
+    <string name="estudio_quadro_anterior">Quadro anterior</string>
+    <string name="estudio_proximo_quadro">Próximo quadro</string>
     <string name="estudio_trilha_nova">Trilha nova</string>
     <string name="estudio_trilha_de_audio">Trilha de áudio</string>
     <string name="estudio_trilha_de_video_por_cima">Trilha de vídeo (no topo)</string>
