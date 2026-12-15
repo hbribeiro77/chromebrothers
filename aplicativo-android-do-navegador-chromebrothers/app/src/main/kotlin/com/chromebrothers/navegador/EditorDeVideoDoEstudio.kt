@@ -15,6 +15,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.SurfaceView
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -173,6 +174,53 @@ class EditorDeVideoDoEstudio(
                 projeto = EA.acompanharClipes(base, S.mover(base, linha.marcados, deltaMs))
                 atualizarTempo()
                 return projeto
+            }
+
+            override fun aoPairar(ms: Long?) {
+                val p = player ?: return
+                if (p.isPlaying) return
+                // Caneta pairando: a prévia mostra aquele ponto; saiu, volta para a agulha.
+                if (ms != null) p.setScrubbingModeEnabled(true)
+                pedirSeekDoArraste(ms ?: linha.posicaoMs)
+            }
+
+            override fun aoLaco(pegos: com.chromebrothers.navegador.regras.SelecaoDoEstudio) {
+                if (pegos.vazia) return
+                if (!linha.multipla) {
+                    linha.selecionado = null
+                    linha.audioSelecionado = null
+                    linha.multipla = true
+                }
+                val atual = linha.marcados
+                linha.marcados = S.comVinculados(projeto, atual.copy(clipes = atual.clipes + pegos.clipes, audios = atual.audios + pegos.audios))
+                atualizarFerramentas()
+            }
+
+            override fun aoTocarComBotaoDaCaneta() {
+                if (linha.multipla) sairDoModoDeVarios()
+            }
+
+            override fun aoRiscarParaCortar() {
+                // Só corta o que está marcado (ou o clipe/áudio selecionado), para não cortar nada sem querer.
+                val pegos = if (linha.multipla) linha.marcados else com.chromebrothers.navegador.regras.SelecaoDoEstudio(
+                    clipes = linha.selecionado?.let { projeto.clipes.getOrNull(it)?.id }?.let { setOf(it) }.orEmpty(),
+                    audios = linha.audioSelecionado?.let { projeto.audios.getOrNull(it)?.id }?.let { setOf(it) }.orEmpty(),
+                )
+                if (pegos.vazia) {
+                    Toast.makeText(activity, R.string.estudio_risco_sem_marcados, Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val novo = S.dividir(projeto, pegos, linha.posicaoMs) { novoIdDeClipe() }
+                if (novo == null) {
+                    Toast.makeText(activity, R.string.estudio_risco_sem_corte, Toast.LENGTH_SHORT).show()
+                    return
+                }
+                linha.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+                aplicar(novo)
+            }
+
+            override fun aoTocarComDedos(dedos: Int) {
+                if (dedos == 2) desfazer() else refazer()
             }
 
             override fun aoTerminarDeMoverLote() {
@@ -572,6 +620,26 @@ class EditorDeVideoDoEstudio(
     }
 
     /** Botão de quadro: um toque anda um quadro; segurando, repete. */
+    /**
+     * Atalho da caneta na faixa dos controles (fora dos botões): tocar avança um quadro; tocar com o
+     * botão lateral apertado volta um. O dedo continua só usando os botões.
+     */
+    private inner class ToqueDaCanetaNosControles : View.OnTouchListener {
+        private var comBotao = false
+        override fun onTouch(v: View, e: MotionEvent): Boolean {
+            val tipo = e.getToolType(0)
+            if (tipo != MotionEvent.TOOL_TYPE_STYLUS && tipo != MotionEvent.TOOL_TYPE_ERASER) return false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> comBotao = (e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+                MotionEvent.ACTION_UP -> if (e.eventTime - e.downTime < 400) {
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                    andarUmQuadro(if (comBotao || tipo == MotionEvent.TOOL_TYPE_ERASER) -1 else +1)
+                }
+            }
+            return true
+        }
+    }
+
     private fun botaoDeQuadro(rotulo: String, descricao: Int, direcao: Int) = TextView(activity).apply {
         text = rotulo
         setTextColor(Color.parseColor("#F4F7FB"))
@@ -1296,6 +1364,7 @@ class EditorDeVideoDoEstudio(
         tempo.textSize = 13f
         tempo.typeface = android.graphics.Typeface.MONOSPACE
         controles.addView(tempo)
+        controles.setOnTouchListener(ToqueDaCanetaNosControles())
         vista.addView(controles)
 
         vista.addView(linha, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))

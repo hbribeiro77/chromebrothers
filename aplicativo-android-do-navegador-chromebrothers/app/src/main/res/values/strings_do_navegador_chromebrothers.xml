@@ -302,6 +302,8 @@
     <string name="estudio_marcar_depois_da_agulha">Tudo depois da agulha</string>
     <string name="estudio_desmarcar_tudo">Desmarcar</string>
     <string name="estudio_nenhum_marcado">Toque para marcar</string>
+    <string name="estudio_risco_sem_corte">O que está marcado não passa pela agulha</string>
+    <string name="estudio_risco_sem_marcados">Marque antes o que quer cortar</string>
     <string name="estudio_projeto_vazio_titulo">Projeto sem clipes</string>
     <string name="estudio_projeto_vazio_mensagem">Todos os clipes foram tirados. Se sair assim, o projeto será apagado da lista.</string>
     <string name="estudio_projeto_vazio_apagar">Apagar projeto</string>

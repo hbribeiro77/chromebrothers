@@ -57,6 +57,16 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         fun aoMoverLote(deltaMs: Long): ProjetoDeVideoDoEstudio? = null
         /** Soltou o lote. */
         fun aoTerminarDeMoverLote() = Unit
+        /** Caneta pairando sobre a linha do tempo em [ms] (null: saiu). */
+        fun aoPairar(ms: Long?) = Unit
+        /** Laço da caneta (botão lateral apertado): o que ele pegou. */
+        fun aoLaco(pegos: com.chromebrothers.navegador.regras.SelecaoDoEstudio) = Unit
+        /** Botão lateral apertado e um toque só (sem arrastar): concluir a seleção. */
+        fun aoTocarComBotaoDaCaneta() = Unit
+        /** Risco vertical rápido com o botão da caneta: cortar na agulha o que está marcado/selecionado. */
+        fun aoRiscarParaCortar() = Unit
+        /** Toque rápido com dois dedos (desfazer) ou três (refazer). */
+        fun aoTocarComDedos(dedos: Int) = Unit
         /** Toque longo num bloco de áudio (já fica selecionado). */
         fun aoSegurarAudio(indice: Int) = Unit
         /** Tentou arrastar um bloco vinculado ao vídeo (ele não sai do lugar). */
@@ -399,6 +409,8 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             val x = xDe(ms)
             canvas.drawLine(x, alturaDaRegua, x, height.toFloat(), tintaDaGuia)
         }
+        desenharPairar(canvas)
+        desenharLaco(canvas)
         canvas.restore()
         desenharCabecalho(canvas)
     }
@@ -1080,6 +1092,13 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
+            if (canetaNoVazio(e)) {
+                if (!multipla) {
+                    if (selecionado != null) { selecionado = null; ouvinte?.aoSelecionar(null) }
+                    if (audioSelecionado != null) { audioSelecionado = null; ouvinte?.aoSelecionarAudio(null) }
+                }
+                return true
+            }
             if (multipla) {
                 audioEm(e.x, e.y)?.let { i -> marcados = marcados.alternarAudio(projeto.audios[i].id) }
                     ?: clipeEm(e.x, e.y)?.let { i ->
@@ -1180,6 +1199,167 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
                 naColuna = false
             }
         }
+        return true
+    }
+
+    // ---- caneta (S Pen): atalhos; tudo continua possível com o dedo ----
+
+    private fun ehCaneta(e: MotionEvent) = e.pointerCount > 0 &&
+        (e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS || e.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER)
+
+    /** Onde a caneta paira (ms), para a guia e a prévia daquele ponto. */
+    private var pairandoMs: Long? = null
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        if (!ehCaneta(event)) return super.onHoverEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                val ms = if (event.x < larguraDoCabecalho) null
+                else msDe(event.x).coerceIn(0L, EdicaoDoProjetoDeVideoDoEstudio.duracaoTotalMs(projeto))
+                if (ms != pairandoMs) {
+                    pairandoMs = ms
+                    ouvinte?.aoPairar(ms)
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> if (pairandoMs != null) {
+                pairandoMs = null
+                ouvinte?.aoPairar(null)
+                invalidate()
+            }
+        }
+        return true
+    }
+
+    private val tintaDoPairar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#B3FFFFFF")
+        strokeWidth = 1.5f * resources.displayMetrics.density
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f * resources.displayMetrics.density, 4f * resources.displayMetrics.density), 0f)
+    }
+    private val tintaDoFundoDoPairar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#E6202329") }
+    private val tintaDoTextoDoPairar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#F4F7FB")
+        textSize = 11f * resources.displayMetrics.density
+        typeface = android.graphics.Typeface.MONOSPACE
+    }
+
+    private fun desenharPairar(canvas: Canvas) {
+        val ms = pairandoMs ?: return
+        val x = xDe(ms)
+        canvas.drawLine(x, alturaDaRegua, x, height.toFloat(), tintaDoPairar)
+        val texto = "%d:%02d.%02d".format(ms / 60_000, (ms / 1000) % 60, (ms % 1000) / 10)
+        val largura = tintaDoTextoDoPairar.measureText(texto) + 12f * d
+        val esquerda = (x - largura / 2).coerceIn(larguraDoCabecalho, width - largura)
+        retangulo.set(esquerda, 0f, esquerda + largura, alturaDaRegua)
+        canvas.drawRoundRect(retangulo, 4f * d, 4f * d, tintaDoFundoDoPairar)
+        canvas.drawText(texto, esquerda + 6f * d, alturaDaRegua - 5f * d, tintaDoTextoDoPairar)
+    }
+
+    /** Laço: caneta encostada com o botão lateral apertado desenha um retângulo; o que ele tocar é marcado. */
+    private var laco: RectF? = null
+    private val tintaDoLaco = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#33F5C518") }
+    private val tintaDaBordaDoLaco = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * resources.displayMetrics.density
+        color = Color.parseColor("#F5C518")
+    }
+
+    private fun desenharLaco(canvas: Canvas) {
+        val r = laco ?: return
+        canvas.drawRect(r, tintaDoLaco)
+        canvas.drawRect(r, tintaDaBordaDoLaco)
+    }
+
+    private fun toqueDoLaco(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!ehCaneta(event) || event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY == 0) return false
+                laco = RectF(event.x, event.y, event.x, event.y)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val r = laco ?: return false
+                r.set(minOf(xAoComecar, event.x), minOf(yAoComecar, event.y), maxOf(xAoComecar, event.x), maxOf(yAoComecar, event.y))
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val r = laco ?: return false
+                laco = null
+                invalidate()
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val rapido = event.eventTime - event.downTime < 400
+                    when {
+                        r.width() <= 8f * d && r.height() <= 8f * d -> ouvinte?.aoTocarComBotaoDaCaneta()
+                        // Risco rápido, estreito e em pé: tesoura na agulha, só no que está marcado (onde riscou não importa).
+                        rapido && r.width() < 24f * d && r.height() > 30f * d && r.height() > r.width() * 2 ->
+                            ouvinte?.aoRiscarParaCortar()
+                        else -> ouvinte?.aoLaco(pegosPeloLaco(r))
+                    }
+                }
+                return true
+            }
+        }
+        return laco != null
+    }
+
+    private fun pegosPeloLaco(r: RectF): com.chromebrothers.navegador.regras.SelecaoDoEstudio {
+        val caixa = RectF()
+        val clipes = projeto.clipes.indices.filter { k ->
+            val c = projeto.clipes[k]
+            val topo = topoDaLinhaDeVideo(linhaDoClipe(k))
+            caixa.set(xDe(c.posicaoMs), topo, xDe(c.fimNaLinhaMs), topo + alturaDoClipe)
+            RectF.intersects(caixa, r)
+        }.mapTo(mutableSetOf()) { projeto.clipes[it].id }
+        val audios = projeto.audios.indices.filter { i ->
+            val a = projeto.audios[i]
+            val topo = topoDoBloco(i)
+            caixa.set(xDe(a.posicaoMs), topo, xDe(a.fimNaLinhaMs), topo + alturaDoAudio)
+            RectF.intersects(caixa, r)
+        }.mapTo(mutableSetOf()) { projeto.audios[it].id }
+        return com.chromebrothers.navegador.regras.SelecaoDoEstudio(clipes, audios)
+    }
+
+    // ---- toque com vários dedos: dois desfaz, três refaz ----
+
+    private var dedosNoToque = 0
+    private var dedosMexeram = false
+    private val ondeOsDedosEncostaram = mutableMapOf<Int, Pair<Float, Float>>()
+
+    private fun acompanharDedos(event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dedosNoToque = 1
+                dedosMexeram = ehCaneta(event)
+                ondeOsDedosEncostaram.clear()
+                ondeOsDedosEncostaram[event.getPointerId(0)] = event.x to event.y
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                dedosNoToque = maxOf(dedosNoToque, event.pointerCount)
+                val k = event.actionIndex
+                ondeOsDedosEncostaram[event.getPointerId(k)] = event.getX(k) to event.getY(k)
+            }
+            MotionEvent.ACTION_MOVE -> if (!dedosMexeram) {
+                for (k in 0 until event.pointerCount) {
+                    val (x, y) = ondeOsDedosEncostaram[event.getPointerId(k)] ?: continue
+                    if (abs(event.getX(k) - x) > 12f * d || abs(event.getY(k) - y) > 12f * d) dedosMexeram = true
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val rapido = event.eventTime - event.downTime < 350
+                if (dedosNoToque in 2..3 && !dedosMexeram && rapido) ouvinte?.aoTocarComDedos(dedosNoToque)
+                dedosNoToque = 0
+            }
+            MotionEvent.ACTION_CANCEL -> dedosNoToque = 0
+        }
+    }
+
+    /** Toque da caneta num lugar vazio: leva a agulha até ali. */
+    private fun canetaNoVazio(e: MotionEvent): Boolean {
+        if (!ehCaneta(e) || audioEm(e.x, e.y) != null || clipeEm(e.x, e.y) != null) return false
+        ouvinte?.aoComecarANavegar()
+        navegarPara(msDe(e.x))
         return true
     }
 
@@ -1310,8 +1490,16 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
                     toqueNoAudioSelecionado(event.x, event.y).let { it == ParteDoAudio.INICIO || it == ParteDoAudio.FIM }
                 if (!alca) postDelayed(levantar, android.view.ViewConfiguration.getLongPressTimeout().toLong())
             }
-            MotionEvent.ACTION_MOVE -> if (!levantado && (abs(event.x - xAoComecar) > 10f * d || abs(event.y - yAoComecar) > 10f * d)) {
-                removeCallbacks(levantar)
+            MotionEvent.ACTION_MOVE -> if (!levantado) {
+                val dx = abs(event.x - xAoComecar)
+                val dy = abs(event.y - yAoComecar)
+                if (ehCaneta(event) && dy > 12f * d && dy > dx * 1.2f) {
+                    // Caneta não esbarra sem querer: puxou na vertical, já solta o item para outra trilha.
+                    removeCallbacks(levantar)
+                    levantarSobODedo()
+                } else if (dx > 10f * d || dy > 10f * d) {
+                    removeCallbacks(levantar)
+                }
             }
             MotionEvent.ACTION_POINTER_DOWN -> removeCallbacks(levantar)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1332,6 +1520,8 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             xAoComecar = event.x
             yAoComecar = event.y
         }
+        acompanharDedos(event)
+        if (toqueDoLaco(event)) return true
         if (multipla) return toqueNoModoDeVarios(event)
         acompanharToqueLongo(event)
         if (toqueNoVideo(event)) return true
