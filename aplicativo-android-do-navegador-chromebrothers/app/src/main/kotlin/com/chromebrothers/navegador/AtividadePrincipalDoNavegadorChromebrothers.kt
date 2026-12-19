@@ -615,9 +615,15 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     contentResolver.openFileDescriptor(Uri.parse(uriTexto), "r")?.use { true } ?: false
                 }.getOrDefault(false)
             },
+            pastaDosRascunhos = File(filesDir, "rascunhos-dos-geradores"),
         ).also {
             it.elementos = ElementosDeGeracaoGuardadosNoAparelho(filesDir)
             it.modelosRecentes = ModelosUsadosRecentementeGuardadosNoAparelho(this)
+            // As referências que estavam nos geradores voltam; vídeos de referência que ninguém usa saem.
+            val emUso = it.restaurarRascunhos()
+            File(filesDir, PASTA_DOS_VIDEOS_DE_REFERENCIA).listFiles()?.forEach { f ->
+                if (f.absolutePath !in emUso) runCatching { f.delete() }
+            }
         }
     }
     private var painelPedindoImagemDeReferenciaDaGeracao: PainelDaColecaoFlutuanteDoChatDoNavegador? = null
@@ -660,7 +666,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             for (uri in uris) {
                 val mime = contentResolver.getType(uri).orEmpty()
                 json = if (mime.startsWith("video/")) {
-                    adicionarVideoDeReferenciaDaGeracao(arquivo = null, uri = uri, nome = nomeDoArquivoDaUri(uri))
+                    adicionarVideoDeReferenciaDaGeracao(arquivo = null, uri = uri, nome = nomeDoArquivoDaUri(uri), tipo = painel.tipoDasReferencias())
                 } else {
                     acrescentarVariasReferenciasDaGeracao(painel.tipoDasReferencias(), listOf(uri))
                 }
@@ -670,19 +676,28 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }.start()
     }
 
+    /** Gerador de vídeo com modelo que aceita vídeo, ou a tela de elementos (que guarda vídeos). */
     private fun geradorDeVideoAceitaVideo(painel: PainelDaColecaoFlutuanteDoChatDoNavegador): Boolean =
-        painel.tipoDoGeradorMcpAberto() ==
-            com.chromebrothers.navegador.regras.DestinoDoArrasteDaBibliotecaParaReferenciaMcp.COMPONENTE_VIDEO &&
-            servicoDeGeracaoDeImagemViaMcpDaColecao.aceitaVideoNoModeloAtual()
+        painel.tipoDasReferencias() == com.chromebrothers.navegador.regras.ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO || (
+            painel.tipoDoGeradorMcpAberto() ==
+                com.chromebrothers.navegador.regras.DestinoDoArrasteDaBibliotecaParaReferenciaMcp.COMPONENTE_VIDEO &&
+                servicoDeGeracaoDeImagemViaMcpDaColecao.aceitaVideoNoModeloAtual()
+            )
 
     /**
      * Prepara um vídeo de referência: copia para o cache do app (a origem pode sumir), lê a duração
      * e tira um quadro para a prévia. Bloqueante (I/O): chamar fora da thread principal.
      */
-    private fun adicionarVideoDeReferenciaDaGeracao(arquivo: File?, uri: Uri?, nome: String): String {
+    private fun adicionarVideoDeReferenciaDaGeracao(
+        arquivo: File?,
+        uri: Uri?,
+        nome: String,
+        tipo: String = com.chromebrothers.navegador.regras.ReceitaDeGeracaoMcp.TIPO_VIDEO,
+    ): String {
         val erro = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
         val regras = com.chromebrothers.navegador.regras.ReferenciaDeVideoNaGeracaoMcp
-        val pasta = File(cacheDir, "referencias-de-video").apply { mkdirs() }
+        // Em files/ (não no cache): o vídeo do slot precisa sobreviver a fechar o app junto com o rascunho.
+        val pasta = File(filesDir, PASTA_DOS_VIDEOS_DE_REFERENCIA).apply { mkdirs() }
         val extensao = nome.substringAfterLast('.', "mp4").lowercase().takeIf { it in setOf("mp4", "mov", "webm", "m4v") } ?: "mp4"
         val destino = File(pasta, "ref-${java.util.UUID.randomUUID()}.$extensao")
         return try {
@@ -732,7 +747,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             val jpeg = ByteArrayOutputStream().also { reduzido.compress(Bitmap.CompressFormat.JPEG, 82, it) }.toByteArray()
             if (reduzido !== quadro) reduzido.recycle()
             quadro.recycle()
-            servicoDeGeracaoDeImagemViaMcpDaColecao.adicionarReferenciaDeVideo(destino, nome, jpeg, duracaoMs)
+            servicoDeGeracaoDeImagemViaMcpDaColecao.adicionarReferenciaDeVideo(destino, nome, jpeg, duracaoMs, tipo)
         } catch (e: Exception) {
             destino.delete()
             erro.erro(e.message ?: "Falha ao preparar o vídeo.")
@@ -835,7 +850,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                                 if (arquivo == null || !arquivo.isFile) {
                                     erro.erro("O vídeo não está mais no aparelho.")
                                 } else {
-                                    adicionarVideoDeReferenciaDaGeracao(arquivo, null, arquivo.name)
+                                    adicionarVideoDeReferenciaDaGeracao(arquivo, null, arquivo.name, tipoDasReferencias)
                                 }
                             } else {
                                 val nomeDoArquivo = arquivoDaImagem[item.id]
@@ -989,7 +1004,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
                     ?.takeIf { it.isFile && it.length() > 0L }
                 if (acao == AcaoDoDestinoMcp.USAR_VIDEO) {
                     val nome = local?.name ?: uri?.let { nomeDoArquivoDaUri(it) } ?: "referencia.mp4"
-                    adicionarVideoDeReferenciaDaGeracao(local, if (local == null) uri else null, nome)
+                    adicionarVideoDeReferenciaDaGeracao(local, if (local == null) uri else null, nome, tipoDoGerador)
                 } else if (acao == AcaoDoDestinoMcp.USAR_FRAME) {
                     val video = local ?: uri?.let { copiarUriParaCacheDoArraste(it, temporarios) }
                     val quadro = video?.let {
@@ -2040,6 +2055,16 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         )
         painelDaBibliotecaDeVideos.aoIniciarArrasteDaBiblioteca = { estado, bitmap ->
             iniciarArrasteVisualDaBiblioteca(estado, bitmap)
+        }
+        painelDaBibliotecaDeVideos.aoGerarPlanoDoEstudio = { pedido -> gerarVideoParaPlanoDoEstudio(pedido) }
+        painelDaBibliotecaDeVideos.aoGerarImagemLivreDoEstudio = { prompt -> abrirGeradorDeImagemComPrompt(prompt) }
+        painelDaBibliotecaDeVideos.aoPreverPlanoDoEstudio = { pedido ->
+            runCatching {
+                servicoDeGeracaoDeImagemViaMcpDaColecao.previaDoPlano(
+                    tipoDoGeradorDoPlano(pedido), pedido.descricao, pedido.referencias.orEmpty(), true,
+                    ingles = pedido.idioma == "en", videoDoAnterior = pedido.videoDoAnterior,
+                )
+            }.getOrNull()
         }
         painelDaBibliotecaDeVideos.aoArrastarQuadroDoEditorDeVideo = { arquivo, miniatura, x, y ->
             // Mesmo fantasma da coleção: chat, página, MCP, Visualizador, camadas, X de cancelar.
@@ -3296,6 +3321,122 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             }
         }.start()
     }
+
+    /**
+     * "Gerar" num plano do Estúdio: abre o gerador de vídeo com a descrição do plano no prompt, a duração e
+     * a proporção do projeto. O gerador fica só com as referências do plano (as de antes saem). O pedido
+     * leva o endereço do plano, e o vídeo pronto entra no lugar dele (ver [PlanosDoEstudioEmGeracao]).
+     */
+    private fun gerarVideoParaPlanoDoEstudio(pedido: EditorDeVideoDoEstudio.PedidoDoPlano) {
+        if (!::bibliotecaDeComponentesDaColecao.isInitialized || !::painelDaColecao.isInitialized) return
+        val tipo = tipoDoGeradorDoPlano(pedido)
+        val idDoComponente = idDoGeradorDoPlano(pedido)
+        val servico = servicoDeGeracaoDeImagemViaMcpDaColecao
+        val planoDoEstudio = org.json.JSONObject().put("projeto", pedido.projeto).put("plano", pedido.plano).put("titulo", pedido.titulo)
+        if (pedido.quadroChave) planoDoEstudio.put("quadro", true)
+        // Idioma do filme: as instruções que o serviço acrescenta ao prompt (papéis, elementos) saem nele.
+        planoDoEstudio.put("idioma", pedido.idioma)
+        if (pedido.cortarOComeco) planoDoEstudio.put("cortar", true)
+        if (pedido.idDaReceita.isNotBlank()) {
+            // "Gerar de novo assim": a receita inteira do take (modelo, parâmetros, referências), ligada ao plano.
+            val idDaReceita = pedido.idDaReceita
+            Thread {
+                val json = runCatching { org.json.JSONObject(servico.prepararReceitaParaPreencher(idDaReceita)) }.getOrNull()
+                    ?.takeIf { it.optBoolean("ok") }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (json == null) {
+                        gerarVideoParaPlanoDoEstudio(pedido.copy(idDaReceita = ""))
+                        return@runOnUiThread
+                    }
+                    json.put("planoDoEstudio", planoDoEstudio)
+                    servico.guardarParaPreencher(tipo, json.toString())
+                    val item = bibliotecaDeComponentesDaColecao.buscar(idDoComponente) ?: return@runOnUiThread
+                    abrirComponenteDaBibliotecaRespeitandoAAberturaPadrao(item)
+                    painelDaColecao.janelaDaOrigem(idDoComponente)?.pedirParaPreencherReceita()
+                }
+            }.start()
+            return
+        }
+        // O gerador fica só com o que vem do plano: tudo o que estava nele sai (imagens e vídeos), mesmo
+        // quando o plano não tem nenhuma referência. Ler os arquivos fora da tela.
+        val refsDoPlano = pedido.referencias.orEmpty()
+        Thread {
+            val refsJson = runCatching {
+                servico.usarReferenciasDoPlano(tipo, refsDoPlano, substituir = true, videoDoAnterior = pedido.videoDoAnterior)
+            }.getOrNull()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                abrirGeradorParaPlano(pedido, refsJson, planoDoEstudio)
+            }
+        }.start()
+    }
+
+    private fun abrirGeradorParaPlano(
+        pedido: EditorDeVideoDoEstudio.PedidoDoPlano,
+        refsJson: String?,
+        planoDoEstudio: org.json.JSONObject,
+    ) {
+        val tipo = tipoDoGeradorDoPlano(pedido)
+        val idDoComponente = idDoGeradorDoPlano(pedido)
+        val servico = servicoDeGeracaoDeImagemViaMcpDaColecao
+        val prompt = org.json.JSONObject().put("prompt", pedido.descricao)
+        if (!pedido.quadroChave) prompt.put("duracao", pedido.duracaoS)
+        pedido.proporcao?.let { prompt.put("proporcao", it) }
+        val json = org.json.JSONObject()
+            .put("ok", true)
+            .put("tipo", tipo)
+            .put("pedido", prompt)
+            .put("refs", runCatching { org.json.JSONObject(refsJson ?: servico.jsonDasReferencias(tipo)) }.getOrElse { org.json.JSONObject() })
+            .put("avisos", org.json.JSONArray())
+            .put("planoDoEstudio", planoDoEstudio)
+        servico.guardarParaPreencher(tipo, json.toString())
+        val item = bibliotecaDeComponentesDaColecao.buscar(idDoComponente) ?: run {
+            Toast.makeText(this, R.string.paginas_da_biblioteca_vazias, Toast.LENGTH_LONG).show()
+            return
+        }
+        abrirComponenteDaBibliotecaRespeitandoAAberturaPadrao(item)
+        painelDaColecao.janelaDaOrigem(idDoComponente)?.pedirParaPreencherReceita()
+    }
+
+    /**
+     * Roteiro (elenco): o gerador de imagem abre só com [prompt], sem referências e sem plano. A pessoa
+     * revisa e toca em Gerar se quiser.
+     */
+    private fun abrirGeradorDeImagemComPrompt(prompt: String) {
+        if (!::bibliotecaDeComponentesDaColecao.isInitialized || !::painelDaColecao.isInitialized) return
+        val tipo = com.chromebrothers.navegador.regras.ReceitaDeGeracaoMcp.TIPO_IMAGEM
+        val servico = servicoDeGeracaoDeImagemViaMcpDaColecao
+        Thread {
+            val refsJson = runCatching { servico.usarReferenciasDoPlano(tipo, emptyList(), substituir = true) }.getOrNull()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val json = org.json.JSONObject()
+                    .put("ok", true)
+                    .put("tipo", tipo)
+                    .put("pedido", org.json.JSONObject().put("prompt", prompt))
+                    .put("refs", runCatching { org.json.JSONObject(refsJson ?: servico.jsonDasReferencias(tipo)) }.getOrElse { org.json.JSONObject() })
+                    .put("avisos", org.json.JSONArray())
+                servico.guardarParaPreencher(tipo, json.toString())
+                val idDoComponente = com.chromebrothers.navegador.regras.HtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao.ID
+                val item = bibliotecaDeComponentesDaColecao.buscar(idDoComponente) ?: run {
+                    Toast.makeText(this, R.string.paginas_da_biblioteca_vazias, Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                abrirComponenteDaBibliotecaRespeitandoAAberturaPadrao(item)
+                painelDaColecao.janelaDaOrigem(idDoComponente)?.pedirParaPreencherReceita()
+            }
+        }.start()
+    }
+
+    /** Quadro-chave vai para o gerador de imagem; o resto, para o de vídeo. */
+    private fun tipoDoGeradorDoPlano(pedido: EditorDeVideoDoEstudio.PedidoDoPlano): String =
+        if (pedido.quadroChave) com.chromebrothers.navegador.regras.ReceitaDeGeracaoMcp.TIPO_IMAGEM
+        else com.chromebrothers.navegador.regras.ReceitaDeGeracaoMcp.TIPO_VIDEO
+
+    private fun idDoGeradorDoPlano(pedido: EditorDeVideoDoEstudio.PedidoDoPlano): String =
+        if (pedido.quadroChave) com.chromebrothers.navegador.regras.HtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao.ID
+        else com.chromebrothers.navegador.regras.HtmlDoComponenteDeGeracaoDeVideoViaMcpNaColecao.ID
 
     /**
      * Referência da ficha do Visualizador → slot do gerador do [tipoDoGerador] (abre o gerador).
@@ -9757,7 +9898,11 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             geradorDeOrigemDoArraste = painelDaColecao.geradorDoTipo(tipoDaPrevia)?.also {
                 it.comecarArrasteDesteGerador(yInicioNaTela = null, nuncaAceita = true)
             }
-        } else if (::painelDaColecao.isInitialized && painelDaColecao.tipoGeradorMcpSobPonto(xNaTela, yNaTela).isNotEmpty()) {
+        } else if (::painelDaColecao.isInitialized &&
+            painelDaColecao.tipoGeradorMcpSobPonto(xNaTela, yNaTela).let {
+                it.isNotEmpty() && it != com.chromebrothers.navegador.regras.ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO
+            }
+        ) {
             geradorDeOrigemDoArraste = painelDaColecao.painelSobPonto(xNaTela, yNaTela)?.also {
                 it.comecarArrasteDesteGerador(yNaTela.takeUnless { arrasteNasceuNoVisor })
             }
@@ -11745,6 +11890,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
     }
 
     companion object {
+        /** Vídeos de referência dos geradores e da tela de elementos (em files/: sobrevivem a fechar o app). */
+        const val PASTA_DOS_VIDEOS_DE_REFERENCIA = "referencias-de-video"
         fun textoDoJavascript(bruto: String?): String {
             if (bruto.isNullOrBlank() || bruto == "null") return ""
             return try {

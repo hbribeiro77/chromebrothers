@@ -38,9 +38,11 @@ import java.io.File
 @UnstableApi
 object MontagemDaComposicaoDoProjetoDeVideo {
     @Volatile private var telaPreta: Uri? = null
+    @Volatile private var pastaDoCache: File? = null
 
     /** Gera (uma vez) a imagem preta dos vãos sem clipe em nenhuma trilha. */
     fun preparar(context: Context) {
+        pastaDoCache = context.cacheDir
         if (telaPreta != null) return
         runCatching {
             val arquivo = File(context.cacheDir, "estudio-tela-preta.png")
@@ -54,9 +56,81 @@ object MontagemDaComposicaoDoProjetoDeVideo {
         }
     }
 
+    private const val PREFIXO_DO_CARTAO = "estudio-plano:"
+
+    /**
+     * Prévia com a trilha de planos visível: cada plano sem vídeo vira um cartão (imagem parada) numa
+     * trilha abaixo de todas, então só aparece onde nenhum vídeo cobre. Exportação: os planos saem.
+     */
+    private fun comCartoesDosPlanos(p: ProjetoDeVideoDoEstudio, comPlanos: Boolean): ProjetoDeVideoDoEstudio {
+        val semPlanos = p.copy(planos = emptyList())
+        if (!comPlanos || !p.planosVisiveis) return semPlanos
+        val cartoes = p.planos.filter { !it.temVideo }
+        if (cartoes.isEmpty()) return semPlanos
+        val base = TrilhasDeVideoDoEstudio.organizar(semPlanos)
+        val trilha = com.chromebrothers.navegador.regras.TrilhaDeVideo("__planos__", "Planos")
+        val clipes = cartoes.map {
+            ClipeDoProjetoDeVideo(
+                id = PREFIXO_DO_CARTAO + it.id,
+                uri = PREFIXO_DO_CARTAO + it.id,
+                titulo = it.descricao,
+                duracaoDaFonteMs = it.duracaoMs,
+                inicioMs = 0,
+                fimMs = it.duracaoMs,
+                ehImagem = true,
+                posicaoMs = it.posicaoMs,
+                trilha = trilha.id,
+            )
+        }
+        // Planos que se sobrepõem: o assentar empurra (só na prévia; o projeto não muda).
+        return base.copy(trilhasDeVideo = base.trilhasDeVideo + trilha, clipes = base.clipes + clipes)
+    }
+
+    /** Cartão (PNG no cache, um por descrição) que aparece no lugar do plano vazio, na prévia e na exportação. */
+    private fun cartaoDoPlano(descricao: String): Uri? = runCatching {
+        val pasta = File(pastaDoCache ?: return null, "estudio-cartoes-dos-planos").apply { mkdirs() }
+        val arquivo = File(pasta, "plano-" + Integer.toHexString(descricao.hashCode()) + "-${descricao.length}.png")
+        if (!arquivo.isFile) {
+            val bmp = android.graphics.Bitmap.createBitmap(1280, 720, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            canvas.drawColor(android.graphics.Color.parseColor("#1F2530"))
+            val borda = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = 6f
+                color = android.graphics.Color.parseColor("#8AB4F8")
+                pathEffect = android.graphics.DashPathEffect(floatArrayOf(28f, 18f), 0f)
+            }
+            canvas.drawRoundRect(30f, 30f, 1250f, 690f, 28f, 28f, borda)
+            val rotulo = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor("#8AB4F8")
+                textSize = 34f
+                isFakeBoldText = true
+            }
+            canvas.drawText("🎬 PLANO", 80f, 110f, rotulo)
+            val tinta = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor("#F4F7FB")
+                textSize = 44f
+            }
+            val texto = descricao.ifBlank { "Plano sem descrição" }
+            val layout = android.text.StaticLayout.Builder.obtain(texto, 0, texto.length, tinta, 1120)
+                .setMaxLines(9)
+                .setEllipsize(android.text.TextUtils.TruncateAt.END)
+                .build()
+            canvas.save()
+            canvas.translate(80f, 150f)
+            layout.draw(canvas)
+            canvas.restore()
+            val tmp = File(pasta, arquivo.name + ".tmp")
+            tmp.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+            tmp.renameTo(arquivo)
+        }
+        Uri.fromFile(arquivo)
+    }.getOrNull()
+
     /** Tamanho de saída: o lado maior do 1º clipe (640–1920), na proporção de saída. */
     private fun tamanhoDeSaida(projeto: ProjetoDeVideoDoEstudio): Size {
-        val c = projeto.clipes.minByOrNull { it.posicaoMs }
+        val c = projeto.clipes.filterNot { it.uri.startsWith(PREFIXO_DO_CARTAO) }.minByOrNull { it.posicaoMs }
         val l = c?.largura?.takeIf { it > 0 } ?: 1920
         val a = c?.altura?.takeIf { it > 0 } ?: 1080
         val razao = EdicaoDoProjetoDeVideoDoEstudio.razaoDeSaida(projeto) ?: (l.toFloat() / a)
@@ -70,8 +144,8 @@ object MontagemDaComposicaoDoProjetoDeVideo {
      * [TrilhasDeVideoDoEstudio.achatar]); preto onde não há nada. O som de cada trilha de vídeo vai numa
      * sequência só de áudio, e o das trilhas de áudio também; o Media3 mistura tudo.
      */
-    fun montar(projeto0: ProjetoDeVideoDoEstudio): Composition? {
-        val projeto = TrilhasDeVideoDoEstudio.organizar(projeto0)
+    fun montar(projeto0: ProjetoDeVideoDoEstudio, comPlanos: Boolean = false): Composition? {
+        val projeto = TrilhasDeVideoDoEstudio.organizar(comCartoesDosPlanos(projeto0, comPlanos))
         if (projeto.clipes.isEmpty()) return null
         val total = EdicaoDoProjetoDeVideoDoEstudio.duracaoTotalMs(projeto)
         val tamanho = tamanhoDeSaida(projeto)
@@ -149,11 +223,13 @@ object MontagemDaComposicaoDoProjetoDeVideo {
     /** Só a imagem do clipe (o som dele vai na sequência de áudio da trilha). */
     private fun itemDeVideo(clipe: ClipeDoProjetoDeVideo, efeitos: List<Effect>): EditedMediaItem {
         if (clipe.ehImagem) {
-            // Imagem parada: vira vídeo de [duracaoDoTrechoMs] a 30 qps.
+            // Imagem parada: vira vídeo de [duracaoDoTrechoMs] a 30 qps. Plano sem vídeo: um cartão com a descrição.
             val duracao = clipe.duracaoDoTrechoMs
+            val ehCartao = clipe.uri.startsWith(PREFIXO_DO_CARTAO)
+            val uri = if (ehCartao) cartaoDoPlano(clipe.titulo) ?: telaPreta else Uri.parse(clipe.uri)
             val imagem = MediaItem.Builder()
-                .setUri(Uri.parse(clipe.uri))
-                .setMimeType(mimeDaImagem(clipe.uri))
+                .setUri(uri)
+                .setMimeType(if (ehCartao) MimeTypes.IMAGE_PNG else mimeDaImagem(clipe.uri))
                 .setImageDurationMs(duracao)
                 .build()
             return EditedMediaItem.Builder(imagem)

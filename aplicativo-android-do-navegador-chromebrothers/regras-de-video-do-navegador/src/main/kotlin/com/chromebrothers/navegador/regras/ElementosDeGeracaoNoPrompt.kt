@@ -14,6 +14,9 @@ object ElementosDeGeracaoNoPrompt {
     /** Quantas imagens um elemento guarda. */
     const val LIMITE_DE_IMAGENS = 10
 
+    /** Vídeos por elemento (além das imagens). */
+    const val LIMITE_DE_VIDEOS = 3
+
     val TIPOS: List<Pair<String, String>> = listOf(
         "personagem" to "Personagem",
         "cenario" to "Cenário",
@@ -65,7 +68,13 @@ object ElementosDeGeracaoNoPrompt {
      * quais imagens de referência são dele); as seguintes, só o nome.
      * [vagas]: quantas imagens dos elementos cabem no modelo; são repartidas uma de cada elemento por vez.
      */
-    fun expandir(prompt: String, elementos: List<Resumo>, aceitaImagem: Boolean, vagas: Int = Int.MAX_VALUE): Expansao {
+    fun expandir(
+        prompt: String,
+        elementos: List<Resumo>,
+        aceitaImagem: Boolean,
+        vagas: Int = Int.MAX_VALUE,
+        ingles: Boolean = false,
+    ): Expansao {
         val porToken = elementos.associateBy { it.token }
         val usados = mencoes(prompt).filter { it in porToken }
         val desconhecidos = mencoes(prompt).filterNot { it in porToken }
@@ -88,7 +97,7 @@ object ElementosDeGeracaoNoPrompt {
             if (!jaDescritos.add(t)) return@replace e.nome
             val partes = listOfNotNull(
                 e.descricao.trim().takeIf { it.isNotEmpty() },
-                indices[t]?.let { descreverImagens(it) },
+                indices[t]?.let { descreverImagens(it, ingles) },
             )
             if (partes.isEmpty()) e.nome else "${e.nome} (${partes.joinToString("; ")})"
         }
@@ -114,9 +123,12 @@ object ElementosDeGeracaoNoPrompt {
         return dados.toList()
     }
 
-    private fun descreverImagens(faixa: IntRange): String {
+    private fun descreverImagens(faixa: IntRange, ingles: Boolean): String {
         val numeros = faixa.toList()
-        return when (numeros.size) {
+        return if (ingles) when (numeros.size) {
+            1 -> "as in reference image ${numeros[0]}"
+            else -> "as in reference images ${numeros.dropLast(1).joinToString(", ")} and ${numeros.last()}"
+        } else when (numeros.size) {
             1 -> "como na imagem de referência ${numeros[0]}"
             else -> "como nas imagens de referência ${numeros.dropLast(1).joinToString(", ")} e ${numeros.last()}"
         }

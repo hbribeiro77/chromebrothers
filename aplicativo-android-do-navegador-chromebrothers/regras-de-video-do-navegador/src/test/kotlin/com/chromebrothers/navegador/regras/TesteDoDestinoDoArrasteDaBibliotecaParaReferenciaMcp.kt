@@ -57,4 +57,12 @@ class TesteDoDestinoDoArrasteDaBibliotecaParaReferenciaMcp {
         assertEquals(Acao.USAR_ARQUIVO, decidir(" IMAGE ", "", " Imagem "))
         assertEquals(Acao.USAR_FRAME, decidir("", "VIDEO/MP4", "VIDEO"))
     }
+
+    @Test
+    fun telaDeElementosAceitaImagemEVideoInteiro() {
+        assertEquals(Acao.USAR_ARQUIVO, decidir("image", "image/png", "elemento"))
+        // O elemento guarda o vídeo inteiro, qualquer que seja o modelo escolhido nos geradores.
+        assertEquals(Acao.USAR_VIDEO, decidir("video", "video/mp4", "elemento"))
+        assertEquals(Acao.RECUSAR, decidir("audio", "audio/mpeg", "elemento"))
+    }
 }

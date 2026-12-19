@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
@@ -36,6 +37,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import com.chromebrothers.navegador.regras.AudioDoProjetoDeVideo
 import com.chromebrothers.navegador.LinhaDoTempoDoEditorDeVideo.AcaoDoCabecalho
 import com.chromebrothers.navegador.regras.ClipeDoProjetoDeVideo
+import com.chromebrothers.navegador.regras.PapelDaReferencia as PR
 import com.chromebrothers.navegador.regras.TrilhasDeVideoDoEstudio as V
 import com.chromebrothers.navegador.regras.SelecaoDoProjetoDeVideoDoEstudio as S
 import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
@@ -70,12 +72,44 @@ class EditorDeVideoDoEstudio(
     private val aoEditarQuadro: (Bitmap) -> Unit,
     /** Toque longo na prévia: o quadro (arquivo no cache) começa um arraste fantasma sob o dedo. */
     private val aoArrastarQuadro: (arquivo: File, miniatura: Bitmap?, xNaTela: Float, yNaTela: Float) -> Unit,
+    /** "Gerar" num plano: abrir o gerador de vídeo preenchido para ele. */
+    private val aoGerarPlano: (PedidoDoPlano) -> Unit = {},
+    /** Ficha do plano: o que o gerador receberia com este pedido. Fora da thread principal. */
+    private val aoPreverPlano: (PedidoDoPlano) -> ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers.PreviaDaGeracao? = { null },
+    /** Abrir o gerador de imagem só com este prompt (sem plano, sem referências): fichas do elenco. */
+    private val aoGerarImagemLivre: (String) -> Unit = {},
 ) {
+    /** O que o gerador precisa para gerar o vídeo de um plano (e mandar de volta para ele). */
+    data class PedidoDoPlano(
+        val projeto: String,
+        val plano: String,
+        val titulo: String,
+        val descricao: String,
+        val duracaoS: Int,
+        /** Proporção do projeto no formato do gerador ("16:9"…); null = deixar a do gerador. */
+        val proporcao: String?,
+        /** "Gerar de novo assim": a receita de um take (modelo, parâmetros e referências iguais). */
+        val idDaReceita: String = "",
+        /** Referências do plano (arquivo, nome, papel) no lugar das do gerador; null = deixar as do gerador. */
+        val referencias: List<Triple<File, String, com.chromebrothers.navegador.regras.PapelDaReferencia>>? = null,
+        /** false: [referencias] entram junto das que já estão no gerador (o plano não tem referências próprias). */
+        val substituirReferencias: Boolean = true,
+        /** true: gerar a imagem do quadro-chave (gerador de imagem), que volta como quadro inicial do plano. */
+        val quadroChave: Boolean = false,
+        /** Idioma do filme ("pt"/"en"): as instruções que o gerador acrescenta saem nele. */
+        val idioma: String = "pt",
+        /** Continua e corta: o fim do vídeo do plano anterior, como vídeo de referência. */
+        val videoDoAnterior: File? = null,
+        /** Continua e corta: o take chega aparado logo depois do corte. */
+        val cortarOComeco: Boolean = false,
+    )
+
     private val d = activity.resources.displayMetrics.density
     private fun dp(v: Int) = (v * d).toInt()
     private val principal = Handler(Looper.getMainLooper())
     private val trabalho = Executors.newSingleThreadExecutor()
     private val E = EdicaoDoProjetoDeVideoDoEstudio
+    private val P = com.chromebrothers.navegador.regras.EdicaoDosPlanosDoProjetoDeVideo
     private val EA = EdicaoDosAudiosDoProjetoDeVideo
     private val T = com.chromebrothers.navegador.regras.TrilhasDoProjetoDeVideoDoEstudio
 
@@ -115,6 +149,8 @@ class EditorDeVideoDoEstudio(
     private val tempo = TextView(activity)
     private val linha = LinhaDoTempoDoEditorDeVideo(activity)
     private val ferramentasQuePrecisamDeClipe = mutableListOf<View>()
+    private var fileiraDoPlano: View? = null
+    private var botaoTakesDoPlano: Button? = null
     /** Fileiras de ferramentas: a dos clipes some quando um bloco de áudio está selecionado. */
     private var fileiraDosClipes: View? = null
     private var fileiraDoAudio: View? = null
@@ -125,7 +161,56 @@ class EditorDeVideoDoEstudio(
     private var loteDesde: ProjetoDeVideoDoEstudio? = null
     private var botaoJuntarAudio: View? = null
 
+    /** Pedidos do gerador que vão para planos: o editor marca "gerando" e põe o vídeo pronto no lugar. */
+    private val ouvinteDosPlanos = object : PlanosDoEstudioEmGeracao.Ouvinte {
+        override fun aoMudarPlanos() {
+            principal.post { atualizarPlanosGerando() }
+        }
+
+        override fun aoTakePronto(destino: PlanosDoEstudioEmGeracao.Destino, take: com.chromebrothers.navegador.regras.TakeDoPlano): Boolean {
+            if (!estaAberto() || destino.projeto != idDoProjeto) return false
+            val antes = P.plano(projeto, destino.plano) ?: return true
+            val novo = P.adicionarTake(projeto, destino.plano, take, novoIdDeClipe()) ?: return true
+            if (!antes.temVideo) {
+                // Plano vazio: o primeiro take entra na linha do tempo (dá para desfazer).
+                aplicar(novo)
+                if (take.inicioMs > 0) {
+                    val s = String.format(Locale.getDefault(), "%.1f", take.inicioMs / 1000.0)
+                    Toast.makeText(activity, activity.getString(R.string.estudio_take_aparado_no_corte, s), Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(activity, R.string.estudio_plano_preenchido, Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                // Plano já com vídeo: o take só entra na lista, marcado como novo.
+                mudarSemDesfazer(novo)
+                Toast.makeText(activity, activity.getString(R.string.estudio_take_novo_no_plano, antes.titulo), Toast.LENGTH_LONG).show()
+            }
+            janelaDeTakes?.let { if (it.aberto) it.atualizar?.invoke() }
+            return true
+        }
+
+        override fun aoQuadroChavePronto(
+            destino: PlanosDoEstudioEmGeracao.Destino,
+            ref: com.chromebrothers.navegador.regras.ReferenciaDoPlano,
+        ): Boolean {
+            if (!estaAberto() || destino.projeto != idDoProjeto) return false
+            val pl = P.plano(projeto, destino.plano) ?: return true
+            val novo = P.adicionarQuadroChave(projeto, destino.plano, ref)
+            if (novo === projeto) return true
+            // Entra no desfazer: desfazer tira o quadro-chave do plano (a imagem continua na galeria).
+            aplicar(novo)
+            Toast.makeText(activity, activity.getString(R.string.estudio_quadro_chave_pronto, pl.titulo), Toast.LENGTH_LONG).show()
+            return true
+        }
+    }
+
+    private fun atualizarPlanosGerando() {
+        linha.planosGerando = idDoProjeto?.let { PlanosDoEstudioEmGeracao.gerando(it) }.orEmpty()
+    }
+
     init {
+        PlanosDoEstudioEmGeracao.iniciar(activity)
+        PlanosDoEstudioEmGeracao.ouvinte = ouvinteDosPlanos
         MontagemDaComposicaoDoProjetoDeVideo.preparar(activity)
         montar()
         linha.ouvinte = object : LinhaDoTempoDoEditorDeVideo.Ouvinte {
@@ -233,6 +318,20 @@ class EditorDeVideoDoEstudio(
 
             override fun aoSegurarAudio(indice: Int) = escolherSeparacaoDeSons(indice)
 
+            override fun aoSelecionarPlano(id: String?) = atualizarFerramentas()
+
+            override fun aoMoverPlano(id: String, posicaoMs: Long) {
+                aplicar(P.mover(projeto, id, posicaoMs), selecionar = null, audio = null)
+                linha.planoSelecionado = id
+                atualizarFerramentas()
+            }
+
+            override fun aoApararPlano(id: String, inicioMs: Long?, fimMs: Long?) {
+                aplicar(P.aparar(projeto, id, inicioMs, fimMs), selecionar = null, audio = null)
+                linha.planoSelecionado = id
+                atualizarFerramentas()
+            }
+
             override fun aoTocarNoCabecalho(alvo: LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho, acao: LinhaDoTempoDoEditorDeVideo.AcaoDoCabecalho) =
                 tocarNoCabecalho(alvo, acao)
 
@@ -302,6 +401,7 @@ class EditorDeVideoDoEstudio(
         desfazer.clear()
         refazer.clear()
         linha.selecionado = null
+        linha.planoSelecionado = null
         linha.multipla = false
         linha.projeto = inicial
         linha.definirPosicao(0)
@@ -310,7 +410,8 @@ class EditorDeVideoDoEstudio(
         reconstruirPrevia(0)
         atualizarTudo()
         lerQuadrosPorSegundo()
-        if (inicial.clipes.isEmpty()) principal.post { escolherClipe() }
+        atualizarPlanosGerando()
+        if (inicial.clipes.isEmpty() && inicial.planos.isEmpty()) principal.post { escolherClipe() }
     }
 
     /** Sai do editor guardando o projeto (vazio: não guarda nada). */
@@ -326,7 +427,7 @@ class EditorDeVideoDoEstudio(
     fun voltar() {
         // Tirou todos os clipes de um projeto que já existia: só apaga se a pessoa confirmar.
         val id = idDoProjeto
-        if (id != null && projeto.clipes.isEmpty() && gravacaoDosProjetos.instante(id) > 0L) {
+        if (id != null && projeto.clipes.isEmpty() && projeto.planos.isEmpty() && gravacaoDosProjetos.instante(id) > 0L) {
             confirmarProjetoVazio(id)
             return
         }
@@ -549,12 +650,21 @@ class EditorDeVideoDoEstudio(
         audio: Int? = linha.audioSelecionado,
     ) {
         // Mexeu nos clipes: os áudios vinculados acompanham a imagem do clipe deles. Cada bloco numa trilha.
-        val novo = V.organizar(T.organizar(EA.acompanharClipes(projeto, mudanca)))
+        val novo = P.acompanharVideos(V.organizar(T.organizar(EA.acompanharClipes(projeto, mudanca))))
         if (novo == projeto) return
         desfazer.addLast(projeto)
         while (desfazer.size > 60) desfazer.removeFirst()
         refazer.clear()
         trocarProjeto(novo, posicaoMs, selecionar, audio)
+    }
+
+    /** Mudança que não entra no desfazer (takes chegando, takes vistos). */
+    private fun mudarSemDesfazer(novo: ProjetoDeVideoDoEstudio) {
+        if (novo == projeto) return
+        projeto = novo
+        linha.projeto = novo
+        atualizarTudo()
+        agendarGravacao()
     }
 
     private fun trocarProjeto(novoSemOrdem: ProjetoDeVideoDoEstudio, posicaoMs: Long, selecionar: Int?, audio: Int? = null) {
@@ -676,13 +786,14 @@ class EditorDeVideoDoEstudio(
     private fun desfazer() {
         val anterior = desfazer.removeLastOrNull() ?: return
         refazer.addLast(projeto)
-        trocarProjeto(anterior, linha.posicaoMs, linha.selecionado, linha.audioSelecionado)
+        // Takes não se desfazem: vídeo gerado continua na lista do plano.
+        trocarProjeto(P.manterTakes(projeto, anterior), linha.posicaoMs, linha.selecionado, linha.audioSelecionado)
     }
 
     private fun refazer() {
         val proximo = refazer.removeLastOrNull() ?: return
         desfazer.addLast(projeto)
-        trocarProjeto(proximo, linha.posicaoMs, linha.selecionado, linha.audioSelecionado)
+        trocarProjeto(P.manterTakes(projeto, proximo), linha.posicaoMs, linha.selecionado, linha.audioSelecionado)
     }
 
     private fun reconstruirPrevia(posicaoMs: Long) {
@@ -692,7 +803,7 @@ class EditorDeVideoDoEstudio(
         }
         val p = player ?: return
         // Montagem que não vinga (combinação que o Media3 recusa) não derruba o app: a prévia fica parada.
-        val composicao = runCatching { MontagemDaComposicaoDoProjetoDeVideo.montar(projeto) }
+        val composicao = runCatching { MontagemDaComposicaoDoProjetoDeVideo.montar(projeto, comPlanos = true) }
             .onFailure { android.util.Log.w("EstudioVideo", "montagem da prévia falhou", it) }
             .getOrElse {
                 Toast.makeText(activity, R.string.estudio_previa_falhou, Toast.LENGTH_LONG).show()
@@ -750,12 +861,1410 @@ class EditorDeVideoDoEstudio(
         trabalho.execute {
             // Vazio não grava nem apaga: o arquivo fica com o último estado que tinha clipe (apagar só
             // com a confirmação de [voltar]). Projeto novo que nunca teve clipe nem chega a existir.
-            if (retrato.clipes.isEmpty()) return@execute
-            val capa = retrato.clipes.minBy { it.posicaoMs }.let {
+            if (retrato.clipes.isEmpty() && retrato.planos.isEmpty()) return@execute
+            val capa = retrato.clipes.minByOrNull { it.posicaoMs }?.let {
                 if (it.ehImagem) decodificarReduzida(File(Uri.parse(it.uri).path.orEmpty()), 480) else quadro(it.uri, it.inicioMs, 480)
             }
             gravacaoDosProjetos.guardar(id, retrato, capa)
             capa?.recycle()
+        }
+    }
+
+    // ---- planos (roteiro) ----
+
+    private val DURACOES_DO_PLANO_S = listOf(3, 5, 8, 10, 15)
+
+    /** Durações que o gerador de vídeo oferece. */
+    private val DURACOES_DO_GERADOR_S = listOf(2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30)
+
+    private fun planoSelecionado() = linha.planoSelecionado?.let { P.plano(projeto, it) }
+
+    private fun montarFerramentasDoPlano(): View {
+        val fileira = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(12), dp(10))
+        }
+        fileira.addView(botaoDeTexto(activity.getString(R.string.estudio_novo_plano)) { pedirPlano(null) })
+        fileira.addView(botaoDeTexto(activity.getString(R.string.estudio_roteiro)) { abrirRoteiro() })
+        // Tudo o que vai para o gerador mora na ficha (prompt, imagens, ligação, quadro-chave).
+        fileira.addView(botaoDeTexto(activity.getString(R.string.estudio_ficha_do_plano), destaque = true) {
+            planoSelecionado()?.let { abrirFichaDoPlano(it) }
+        })
+        botaoTakesDoPlano = botaoDeTexto(activity.getString(R.string.estudio_takes)) {
+            planoSelecionado()?.let { abrirTakes(it) }
+        }.also { fileira.addView(it) }
+        fileira.addView(botaoDeTexto(activity.getString(R.string.estudio_ir_para_o_plano)) {
+            val pl = planoSelecionado() ?: return@botaoDeTexto
+            navegarParaOPlano(pl)
+        })
+        fileira.addView(botaoDeTexto(activity.getString(R.string.estudio_excluir_plano)) {
+            val pl = planoSelecionado() ?: return@botaoDeTexto
+            linha.planoSelecionado = null
+            aplicar(P.remover(projeto, pl.id))
+        })
+        return HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            addView(fileira)
+        }
+    }
+
+    /** Gerador de roteiro (ideia → história → planos), com a chave e o modelo do chat. */
+    private fun abrirRoteiro() {
+        val elementos = runCatching {
+            ElementosDeGeracaoGuardadosNoAparelho(activity.filesDir).listar().map {
+                com.chromebrothers.navegador.regras.ElementoParaORoteiro(
+                    it.token,
+                    com.chromebrothers.navegador.regras.ElementosDeGeracaoNoPrompt.rotuloDoTipo(it.tipo).lowercase(),
+                    it.descricao,
+                )
+            }
+        }.getOrDefault(emptyList())
+        val modelo = PreferenciasVisuaisEDeNavegacaoDoChromebrothers(activity).modeloDoChatNoModoConversa
+        GeradorDeRoteiroDoEstudio(
+            activity,
+            projeto.roteiro ?: com.chromebrothers.navegador.regras.RoteiroDoProjetoDeVideo(idioma = projeto.idioma),
+            elementos,
+            CofreDaChaveDaOpenRouter(activity).ler(),
+            modelo,
+            aoMudarRoteiro = { r ->
+                // O roteiro não entra no desfazer: é texto de trabalho, guardado junto do projeto.
+                // O idioma escolhido no roteiro é o do filme.
+                projeto = projeto.copy(roteiro = r, idioma = r.idioma)
+                agendarGravacao()
+            },
+            aoCriarPlanos = { lista -> criarPlanosDoRoteiro(lista) },
+            aoCriarElemento = { item ->
+                ElementosDeGeracaoGuardadosNoAparelho(activity.filesDir)
+                    .salvar(null, item.tipo, item.nome, item.descricao, emptyList())
+                    .map { it.token }
+            },
+            aoGerarReferencia = { prompt ->
+                guardarAgora()
+                aoGerarImagemLivre(prompt)
+            },
+        ).mostrar()
+    }
+
+    private fun criarPlanosDoRoteiro(lista: List<com.chromebrothers.navegador.regras.PlanoSugeridoPeloRoteiro>) {
+        val novos = lista.map {
+            P.novo("p-" + novoIdDeClipe(), it.textoDoPlano(projeto.idioma == "en"), it.duracaoS * 1000L, 0)
+                .copy(ligacao = it.ligacao, enquadramento = it.enquadramento)
+        }
+        aplicar(P.adicionarEmSequencia(projeto, novos), selecionar = null, audio = null)
+        val primeiro = novos.firstOrNull()?.let { P.plano(projeto, it.id) } ?: return
+        linha.planoSelecionado = primeiro.id
+        navegarParaOPlano(primeiro)
+        atualizarFerramentas()
+        Toast.makeText(activity, activity.resources.getQuantityString(R.plurals.estudio_roteiro_planos_criados, novos.size, novos.size), Toast.LENGTH_LONG).show()
+    }
+
+    private fun navegarParaOPlano(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo) {
+        player?.pause()
+        linha.definirPosicao(pl.posicaoMs)
+        player?.seekTo(linha.posicaoMs)
+        atualizarTempo()
+    }
+
+    /**
+     * Plano novo ([existente] null: entra na trilha de planos, logo depois do selecionado ou no fim) ou a
+     * descrição de um plano que já existe. A descrição vira o prompt do gerador.
+     */
+    private fun pedirPlano(existente: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo?) {
+        val modal = ModalEscuroDoNavegador(
+            activity,
+            activity.getString(if (existente == null) R.string.estudio_novo_plano_titulo else R.string.estudio_descrever_plano),
+        )
+        modal.mensagem(activity.getString(R.string.estudio_plano_explicacao))
+        val campo = EditText(activity).apply {
+            setText(existente?.descricao.orEmpty())
+            hint = activity.getString(R.string.estudio_plano_dica)
+            setHintTextColor(Color.parseColor("#6B7280"))
+            setTextColor(Color.parseColor("#F4F7FB"))
+            textSize = 15f
+            minLines = 3
+            maxLines = 8
+            gravity = Gravity.TOP or Gravity.START
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            background = android.graphics.drawable.GradientDrawable().apply {
+                cornerRadius = 10f * d
+                setColor(Color.parseColor("#1B1E24"))
+                setStroke(dp(1), Color.parseColor("#3A3F48"))
+            }
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        modal.corpo.addView(campo, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        var duracaoS = 5
+        if (existente == null) {
+            val fileira = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            fileira.addView(TextView(activity).apply {
+                text = activity.getString(R.string.estudio_plano_duracao)
+                setTextColor(Color.parseColor("#C5CAD3"))
+                textSize = 14f
+                setPadding(0, 0, dp(8), 0)
+            })
+            val botoes = mutableListOf<Button>()
+            fun pintar() = botoes.forEachIndexed { k, b ->
+                b.alpha = if (DURACOES_DO_PLANO_S[k] == duracaoS) 1f else 0.45f
+            }
+            DURACOES_DO_PLANO_S.forEach { s ->
+                val b = botaoDeTexto("${s}s") { duracaoS = s; pintar() }
+                botoes += b
+                fileira.addView(b)
+            }
+            pintar()
+            modal.corpo.addView(fileira, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+        modal.botao(activity.getString(R.string.cancelar_caixa_do_editor))
+        modal.botao(
+            activity.getString(if (existente == null) R.string.estudio_criar_plano else R.string.estudio_salvar_plano),
+            ModalEscuroDoNavegador.Botao.PRINCIPAL,
+        ) {
+            val texto = campo.text.toString().trim()
+            if (existente == null) {
+                val id = "p-" + novoIdDeClipe()
+                val novo = P.adicionar(projeto, P.novo(id, texto, duracaoS * 1000L, 0), depoisDe = linha.planoSelecionado)
+                aplicar(novo, selecionar = null, audio = null)
+                linha.planoSelecionado = id
+                P.plano(projeto, id)?.let { navegarParaOPlano(it) }
+                atualizarFerramentas()
+            } else {
+                aplicar(P.descrever(projeto, existente.id, texto))
+            }
+        }
+        modal.mostrar()
+        campo.requestFocus()
+    }
+
+    private fun proporcaoDoGerador(): String? = when (projeto.proporcao) {
+        com.chromebrothers.navegador.regras.ProporcaoDoVideoDoEstudio.PAISAGEM -> "16:9"
+        com.chromebrothers.navegador.regras.ProporcaoDoVideoDoEstudio.RETRATO -> "9:16"
+        com.chromebrothers.navegador.regras.ProporcaoDoVideoDoEstudio.QUADRADO -> "1:1"
+        // Original: a forma dos vídeos que já estão no projeto (o primeiro com tamanho conhecido).
+        com.chromebrothers.navegador.regras.ProporcaoDoVideoDoEstudio.ORIGINAL ->
+            projeto.clipes.firstOrNull { it.largura > 0 && it.altura > 0 }?.let { c ->
+                val r = c.largura.toFloat() / c.altura
+                when {
+                    r >= 1.2f -> "16:9"
+                    r <= 0.83f -> "9:16"
+                    else -> "1:1"
+                }
+            }
+        else -> null
+    }
+
+    /** Abre o gerador de vídeo com a descrição, a duração e a proporção do plano. */
+    private fun gerarPlano(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo, idDaReceita: String = "") {
+        val id = idDoProjeto ?: return
+        // O projeto precisa existir em disco: o vídeo pode ficar pronto com o editor fechado.
+        guardarAgora()
+        if (idDaReceita.isNotBlank()) {
+            aoGerarPlano(PedidoDoPlano(id, pl.id, pl.titulo, pl.descricao, duracaoDoGerador(pl), proporcaoDoGerador(), idDaReceita))
+            return
+        }
+        montarPedido(pl, quadroChave = false) { pedido, aviso ->
+            aviso?.let { Toast.makeText(activity, it, Toast.LENGTH_LONG).show() }
+            aoGerarPlano(pedido)
+        }
+    }
+
+    /**
+     * Quadro-chave: abre o gerador de imagem com o plano pedido como um fotograma (mesmas referências,
+     * ligação e enquadramento). A imagem pronta volta como quadro inicial do plano; o vídeo parte dela.
+     */
+    private fun gerarQuadroChave(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo) {
+        idDoProjeto ?: return
+        guardarAgora()
+        player?.pause()
+        montarPedido(pl, quadroChave = true) { pedido, aviso ->
+            aviso?.let { Toast.makeText(activity, it, Toast.LENGTH_LONG).show() }
+            aoGerarPlano(pedido)
+        }
+    }
+
+    private fun duracaoDoGerador(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo): Int {
+        val segundos = ((pl.duracaoMs + 999) / 1000).toInt()
+        return DURACOES_DO_GERADOR_S.firstOrNull { it >= segundos } ?: DURACOES_DO_GERADOR_S.last()
+    }
+
+    /**
+     * O pedido que vai para o gerador (vídeo ou quadro-chave): prompt, referências do plano e o último quadro
+     * do anterior. [pronto] roda na thread principal; [aviso] = algo que faltou (anterior sem vídeo…).
+     */
+    private fun montarPedido(
+        pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo,
+        quadroChave: Boolean,
+        /** Só para a ficha: o fim do vídeo anterior vai para um arquivo de rascunho (não para o gerador). */
+        paraPrevia: Boolean = false,
+        pronto: (PedidoDoPlano, aviso: String?) -> Unit,
+    ) {
+        val id = idDoProjeto ?: return
+        val proporcao = proporcaoDoGerador()
+        val idioma = projeto.idioma
+        if (quadroChave) {
+            val prompt = LG.promptDoQuadroChave(projeto, pl)
+            // O quadro inicial que o plano já tem não vai: a imagem nova é que vai ocupar esse lugar.
+            val refs = referenciasParaGerar(pl)?.filter { it.third != PR.QUADRO_INICIAL }
+            comUltimoQuadroDoAnterior(pl, LG.papelDoUltimoQuadroNoQuadroChave(projeto, pl), refs, null) { todas, substituir, aviso, _ ->
+                pronto(
+                    PedidoDoPlano(
+                        id, pl.id, pl.titulo, prompt, 0, proporcao,
+                        referencias = todas, substituirReferencias = substituir, quadroChave = true, idioma = idioma,
+                    ),
+                    aviso,
+                )
+            }
+            return
+        }
+        val refs = referenciasParaGerar(pl)
+        val ligacao = LG.efetiva(projeto, pl)
+        // Ligação com o anterior: o último quadro do vídeo dele vai junto (como clima ou quadro inicial).
+        // Se o plano já tem quadro inicial (um quadro-chave), o do anterior fica só como clima.
+        val temInicio = pl.referencias.any { !it.ehElemento && it.papel == PR.QUADRO_INICIAL }
+        val papelDoQuadro = ligacao?.papelDoUltimoQuadro
+            ?.let { if (temInicio && it == PR.QUADRO_INICIAL) PR.CLIMA else it }
+        // Continua e corta: o fim do vídeo anterior também vai, como vídeo de referência.
+        val destinoDoFim = if (ligacao?.mandaOFimDoAnterior != true) null else if (paraPrevia) {
+            File(activity.cacheDir, "quadros-do-estudio").apply { mkdirs() }.let { File(it, "previa-fim-do-anterior.mp4") }
+        } else {
+            File(activity.filesDir, AtividadePrincipalDoNavegadorChromebrothers.PASTA_DOS_VIDEOS_DE_REFERENCIA)
+                .apply { mkdirs() }.let { File(it, "fim-do-anterior-${UUID.randomUUID().toString().take(12)}.mp4") }
+        }
+        comUltimoQuadroDoAnterior(pl, papelDoQuadro, refs, destinoDoFim) { todas, substituir, aviso, video ->
+            val prompt = LG.promptParaGerar(projeto, pl, comVideoDoAnterior = video != null)
+            pronto(
+                PedidoDoPlano(
+                    id, pl.id, pl.titulo, prompt, duracaoDoGerador(pl), proporcao,
+                    referencias = todas, substituirReferencias = substituir, idioma = idioma, videoDoAnterior = video,
+                    cortarOComeco = ligacao == com.chromebrothers.navegador.regras.LigacaoComOAnterior.CONTINUA_E_CORTA,
+                ),
+                aviso,
+            )
+        }
+    }
+
+    /**
+     * Junta às [refs] do plano o último quadro do vídeo do plano anterior com o [papel] (null = não vai).
+     * [fimDoVideo]: se não for null, o fim do vídeo anterior é recortado nesse arquivo (continua e corta).
+     * [pronto] recebe (referências, que tomam o lugar de tudo o que estiver no gerador; substituir; aviso;
+     * o fim do vídeo anterior, se deu).
+     */
+    private fun comUltimoQuadroDoAnterior(
+        pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo,
+        papel: com.chromebrothers.navegador.regras.PapelDaReferencia?,
+        refs: List<Triple<File, String, com.chromebrothers.navegador.regras.PapelDaReferencia>>?,
+        fimDoVideo: File?,
+        pronto: (List<Triple<File, String, com.chromebrothers.navegador.regras.PapelDaReferencia>>, Boolean, String?, File?) -> Unit,
+    ) {
+        val anterior = LG.anterior(projeto, pl.id)
+        val clipe = anterior?.idDoVideo?.takeIf { it.isNotBlank() }
+            ?.let { v -> projeto.clipes.firstOrNull { it.id == v } }?.takeIf { !it.ehImagem }
+        // O gerador fica só com o que vem do plano: a lista vai sempre (mesmo vazia) e substitui tudo.
+        if (papel == null || anterior == null) {
+            pronto(refs.orEmpty(), true, null, null)
+            return
+        }
+        if (clipe == null) {
+            pronto(refs.orEmpty(), true, activity.getString(R.string.estudio_ligacao_anterior_sem_quadro), null)
+            return
+        }
+        val nome = activity.getString(R.string.estudio_ligacao_nome_do_quadro, anterior.titulo)
+        trabalho.execute {
+            val quadro = ultimoQuadroDoClipe(clipe)
+            val video = fimDoVideo?.let { destino ->
+                runCatching {
+                    destino.delete()
+                    val inicio = (clipe.fimMs - LG.FIM_DO_ANTERIOR_MS).coerceAtLeast(clipe.inicioMs)
+                    RecortadorDeTrechoDeVideoSemReencode(activity).recortarParaArquivo(clipe.uri, inicio, clipe.fimMs, destino)
+                    destino.takeIf { it.isFile && it.length() > 0 }
+                }.getOrNull() ?: run { destino.delete(); null }
+            }
+            principal.post {
+                val aviso = when {
+                    quadro == null -> activity.getString(R.string.estudio_ligacao_quadro_falhou)
+                    fimDoVideo != null && video == null -> activity.getString(R.string.estudio_ligacao_fim_falhou)
+                    else -> null
+                }
+                val extra = quadro?.let { listOf(Triple(it, nome, papel)) }.orEmpty()
+                val todas = if (papel == PR.QUADRO_INICIAL) extra + refs.orEmpty() else refs.orEmpty() + extra
+                pronto(todas, true, aviso, video)
+            }
+        }
+    }
+
+    // ---- ficha do plano: o que vai para o gerador ----
+
+    private class FichaDoPlano(val modal: ModalEscuroDoNavegador) {
+        var atualizar: (() -> Unit)? = null
+        val aberto: Boolean get() = modal.aberto
+    }
+
+    private var fichaDoPlano: FichaDoPlano? = null
+
+    /**
+     * Uma janela com tudo o que o gerador vai receber deste plano, na ordem em que vai: o prompt final
+     * (com ligação, elementos e o papel de cada imagem), as imagens numeradas, a duração e a proporção.
+     * Cada parte tem o botão que muda ela; a ficha se refaz a cada mudança.
+     */
+    private fun abrirFichaDoPlano(pl0: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo) {
+        player?.pause()
+        val idDoPlano = pl0.id
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_ficha_titulo, pl0.titulo), larguraDp = 900)
+        val ficha = FichaDoPlano(modal)
+        fichaDoPlano = ficha
+        var quadroChave = false
+        var versao = 0
+
+        val modos = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val resumo = TextView(activity).apply {
+            setTextColor(Color.parseColor("#8A9099"))
+            textSize = 13f
+            setPadding(dp(4), 0, 0, 0)
+        }
+        modal.corpo.addView(modos, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val conteudo = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        modal.corpo.addView(
+            ScrollView(activity).apply { addView(conteudo) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (activity.resources.displayMetrics.heightPixels * 0.58f).toInt())
+                .apply { topMargin = dp(8) },
+        )
+
+        fun cabecalho(titulo: String, botao: String? = null, aoTocar: (() -> Unit)? = null) {
+            val linhaDoTitulo = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(14), 0, dp(6))
+            }
+            linhaDoTitulo.addView(
+                TextView(activity).apply {
+                    text = titulo
+                    setTextColor(Color.parseColor("#E8B04A"))
+                    textSize = 12f
+                    letterSpacing = 0.06f
+                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            if (botao != null && aoTocar != null) linhaDoTitulo.addView(botaoDeTexto(botao) { aoTocar() })
+            conteudo.addView(linhaDoTitulo)
+        }
+
+        fun texto(t: String, cor: String = "#C4C7CE", tamanho: Float = 14f) = TextView(activity).apply {
+            text = t
+            setTextColor(Color.parseColor(cor))
+            textSize = tamanho
+        }
+
+        fun pintar(
+            pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo,
+            pedido: PedidoDoPlano,
+            aviso: String?,
+            previa: ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers.PreviaDaGeracao?,
+            miniaturas: List<Bitmap?>,
+        ) {
+            conteudo.removeAllViews()
+            val partes = mutableListOf<String>()
+            if (!quadroChave) partes += "${pedido.duracaoS}s"
+            partes += pedido.proporcao ?: activity.getString(R.string.estudio_ficha_proporcao_do_gerador)
+            previa?.modelo?.takeIf { it.isNotBlank() }?.let { m ->
+                partes += m + (previa.mcps.takeIf { it.isNotEmpty() }?.joinToString(", ", " (", ")") ?: "")
+            }
+            resumo.text = partes.joinToString(" · ")
+            if (aviso != null) conteudo.addView(texto("⚠ $aviso", "#E8B04A", 13f).apply { setPadding(0, dp(6), 0, 0) })
+
+            // Prompt final, exatamente como sai.
+            cabecalho(
+                activity.getString(if (quadroChave) R.string.estudio_ficha_prompt_do_quadro else R.string.estudio_ficha_prompt),
+                activity.getString(R.string.estudio_descrever_plano),
+            ) { pedirPlano(pl) }
+            conteudo.addView(
+                TextView(activity).apply {
+                    text = previa?.prompt ?: pedido.descricao
+                    setTextColor(Color.parseColor("#F4F7FB"))
+                    textSize = 14f
+                    setTextIsSelectable(true)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = GradientDrawable().apply {
+                        cornerRadius = 10f * d
+                        setColor(Color.parseColor("#1B1E24"))
+                        setStroke(dp(1), Color.parseColor("#3A3F48"))
+                    }
+                },
+            )
+
+            // Imagens, numeradas na ordem em que vão (o número bate com "Imagem de referência N" no prompt).
+            val imagens = previa?.imagens.orEmpty()
+            cabecalho(
+                activity.getString(R.string.estudio_ficha_imagens, imagens.size),
+                rotuloDoBotaoDeReferencias(pl),
+            ) { abrirReferenciasDoPlano(pl) }
+            if (imagens.isEmpty()) {
+                conteudo.addView(texto(activity.getString(if (previa == null) R.string.estudio_ficha_calculando else R.string.estudio_ficha_sem_imagens)))
+            } else {
+                val fileira = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                imagens.forEachIndexed { i, im ->
+                    val coluna = LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER_HORIZONTAL
+                    }
+                    val quadro = android.widget.FrameLayout(activity)
+                    quadro.addView(
+                        ImageView(activity).apply {
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            miniaturas.getOrNull(i)?.let { setImageBitmap(it) }
+                            background = GradientDrawable().apply {
+                                cornerRadius = 8f * d
+                                setColor(Color.parseColor("#22262E"))
+                            }
+                            clipToOutline = true
+                            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                        },
+                        android.widget.FrameLayout.LayoutParams(dp(104), dp(104)),
+                    )
+                    quadro.addView(
+                        TextView(activity).apply {
+                            text = (i + 1).toString()
+                            setTextColor(Color.WHITE)
+                            textSize = 12f
+                            typeface = android.graphics.Typeface.DEFAULT_BOLD
+                            setPadding(dp(7), dp(1), dp(7), dp(1))
+                            background = GradientDrawable().apply {
+                                cornerRadius = 9f * d
+                                setColor(Color.parseColor("#B8000000"))
+                            }
+                        },
+                        android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                            .apply { leftMargin = dp(4); topMargin = dp(4) },
+                    )
+                    coluna.addView(quadro)
+                    val rotulo = when {
+                        im.video && im.elemento.isBlank() -> activity.getString(R.string.estudio_ficha_fim_do_anterior)
+                        im.video -> activity.getString(R.string.estudio_ficha_video_do_elemento, im.elemento)
+                        im.elemento.isNotBlank() -> "@" + im.elemento
+                        im.papel != null -> im.papel.emoji + " " + im.papel.rotulo
+                        im.doGerador -> activity.getString(R.string.estudio_ficha_do_gerador)
+                        else -> activity.getString(R.string.estudio_referencia_imagem)
+                    }
+                    coluna.addView(
+                        texto(rotulo, "#C5CAD3", 12f).apply {
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            gravity = Gravity.CENTER_HORIZONTAL
+                            setPadding(0, dp(4), 0, 0)
+                        },
+                        LinearLayout.LayoutParams(dp(104), ViewGroup.LayoutParams.WRAP_CONTENT),
+                    )
+                    fileira.addView(coluna, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(10) })
+                }
+                conteudo.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(fileira) })
+            }
+
+            // Ligação com o anterior.
+            val ligacao = LG.efetiva(projeto, pl)
+            if (ligacao == null) {
+                cabecalho(activity.getString(R.string.estudio_ficha_ligacao))
+                conteudo.addView(texto(activity.getString(R.string.estudio_ficha_primeiro_plano)))
+            } else {
+                cabecalho(activity.getString(R.string.estudio_ficha_ligacao), activity.getString(R.string.estudio_ficha_trocar)) { escolherLigacao(pl) }
+                conteudo.addView(texto(rotuloDaLigacao(pl), "#F4F7FB", 15f))
+                conteudo.addView(texto(ligacao.explicacao, "#8A9099", 12f))
+            }
+
+            // Som e idioma do filme (valem para todos os planos do projeto).
+            cabecalho(activity.getString(R.string.estudio_ficha_som_e_idioma))
+            val opcoes = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            listOf("pt" to R.string.estudio_ficha_idioma_pt, "en" to R.string.estudio_ficha_idioma_en).forEach { (codigo, rotulo) ->
+                opcoes.addView(botaoDeTexto(activity.getString(rotulo), destaque = projeto.idioma == codigo) {
+                    if (projeto.idioma != codigo) {
+                        mudarSemDesfazer(projeto.copy(idioma = codigo, roteiro = projeto.roteiro?.copy(idioma = codigo)))
+                    }
+                })
+            }
+            if (!quadroChave) {
+                opcoes.addView(botaoDeTexto(
+                    activity.getString(if (projeto.semMusica) R.string.estudio_ficha_sem_musica_sim else R.string.estudio_ficha_sem_musica_nao),
+                    destaque = projeto.semMusica,
+                ) { mudarSemDesfazer(projeto.copy(semMusica = !projeto.semMusica)) })
+            }
+            conteudo.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(opcoes) })
+            conteudo.addView(texto(activity.getString(R.string.estudio_ficha_som_e_idioma_nota), "#8A9099", 12f).apply { setPadding(0, dp(4), 0, 0) })
+
+            // Quadro inicial (o quadro-chave).
+            cabecalho(activity.getString(R.string.estudio_ficha_quadro_inicial))
+            val inicio = pl.referencias.firstOrNull { !it.ehElemento && it.papel == PR.QUADRO_INICIAL }
+            conteudo.addView(
+                texto(
+                    if (inicio != null) activity.getString(R.string.estudio_ficha_com_quadro_inicial, inicio.nome.ifBlank { activity.getString(R.string.estudio_referencia_imagem) })
+                    else activity.getString(R.string.estudio_ficha_sem_quadro_inicial),
+                ),
+            )
+
+            // Takes.
+            if (pl.takes.isNotEmpty()) {
+                cabecalho(activity.getString(R.string.estudio_ficha_takes), activity.getString(R.string.estudio_ficha_abrir)) { abrirTakes(pl) }
+                conteudo.addView(
+                    texto(
+                        if (pl.takesNovos > 0) activity.getString(R.string.estudio_takes_com_novos, pl.takes.size, pl.takesNovos)
+                        else activity.getString(R.string.estudio_takes_contagem, pl.takes.size),
+                    ),
+                )
+            }
+
+            conteudo.addView(texto(activity.getString(R.string.estudio_ficha_nota), "#6B7280", 12f).apply { setPadding(0, dp(16), 0, dp(4)) })
+        }
+
+        fun montar() {
+            val pl = P.plano(projeto, idDoPlano) ?: run { modal.fechar(); return }
+            modos.removeAllViews()
+            listOf(false to R.string.estudio_ficha_modo_video, true to R.string.estudio_ficha_modo_quadro).forEach { (q, rotulo) ->
+                val marcado = q == quadroChave
+                modos.addView(
+                    TextView(activity).apply {
+                        text = activity.getString(rotulo)
+                        textSize = 13f
+                        setTextColor(Color.parseColor(if (marcado) "#121418" else "#C5CAD3"))
+                        setPadding(dp(14), dp(6), dp(14), dp(6))
+                        background = GradientDrawable().apply {
+                            cornerRadius = 14f * d
+                            setColor(Color.parseColor(if (marcado) "#E8B04A" else "#22262E"))
+                        }
+                        setOnClickListener {
+                            if (quadroChave != q) {
+                                quadroChave = q
+                                montar()
+                            }
+                        }
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) },
+                )
+            }
+            modos.addView(resumo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val minha = ++versao
+            montarPedido(pl, quadroChave, paraPrevia = true) { pedido, aviso ->
+                if (minha != versao || !modal.aberto) return@montarPedido
+                pintar(pl, pedido, aviso, null, emptyList())
+                trabalho.execute {
+                    val previa = runCatching { aoPreverPlano(pedido) }.getOrNull()
+                    val miniaturas = previa?.imagens.orEmpty().map { decodificarReduzida(it.bytes, 200) }
+                    principal.post {
+                        if (minha != versao || !modal.aberto) return@post
+                        val atual = P.plano(projeto, idDoPlano) ?: return@post
+                        pintar(atual, pedido, aviso, previa, miniaturas)
+                    }
+                }
+            }
+        }
+
+        ficha.atualizar = { montar() }
+        modal.botao(activity.getString(R.string.estudio_fechar))
+        modal.botao(activity.getString(R.string.estudio_quadro_chave)) { P.plano(projeto, idDoPlano)?.let { gerarQuadroChave(it) } }
+        modal.botao(
+            activity.getString(if (pl0.temVideo) R.string.estudio_gerar_outro_take else R.string.estudio_gerar_plano),
+            ModalEscuroDoNavegador.Botao.PRINCIPAL,
+        ) { P.plano(projeto, idDoPlano)?.let { gerarPlano(it) } }
+        modal.aoFechar {
+            versao++
+            if (fichaDoPlano === ficha) fichaDoPlano = null
+        }
+        modal.mostrar()
+        montar()
+    }
+
+    private fun decodificarReduzida(bytes: ByteArray, lado: Int): Bitmap? = runCatching {
+        val limites = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, limites)
+        var amostra = 1
+        while (limites.outWidth / (amostra * 2) >= lado && limites.outHeight / (amostra * 2) >= lado) amostra *= 2
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = amostra })
+    }.getOrNull()
+
+    // ---- ligação com o plano anterior ----
+
+    private val LG = com.chromebrothers.navegador.regras.LigacaoEntreOsPlanos
+
+    private fun rotuloDaLigacao(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo): String {
+        val l = LG.efetiva(projeto, pl) ?: return ""
+        return "${l.emoji} ${l.rotulo}" + (pl.enquadramento?.let { " · ${it.rotulo}" } ?: "")
+    }
+
+    /** Último quadro do trecho usado do clipe, em JPEG no cache. Fora da thread principal. */
+    private fun ultimoQuadroDoClipe(c: ClipeDoProjetoDeVideo): File? {
+        val bmp = runCatching { lerQuadroDoArquivo(c.uri, (c.fimMs - 60).coerceAtLeast(c.inicioMs)) }.getOrNull() ?: return null
+        return try {
+            val pasta = File(activity.cacheDir, "quadros-do-estudio").apply { mkdirs() }
+            File(pasta, "ultimo-${c.id}-${System.currentTimeMillis()}.jpg").also { f ->
+                f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private fun escolherLigacao(pl0: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo) {
+        val idDoPlano = pl0.id
+        val anterior = LG.anterior(projeto, idDoPlano) ?: return
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_ligacao_titulo, pl0.titulo), larguraDp = 900)
+        modal.mensagem(
+            activity.getString(
+                if (anterior.temVideo) R.string.estudio_ligacao_anterior_com_video else R.string.estudio_ligacao_anterior_sem_video,
+                anterior.titulo.ifBlank { activity.getString(R.string.estudio_plano_sem_descricao) },
+            ),
+        )
+        val conteudo = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        modal.corpo.addView(
+            ScrollView(activity).apply { addView(conteudo) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) },
+        )
+
+        fun montar() {
+            conteudo.removeAllViews()
+            val pl = P.plano(projeto, idDoPlano) ?: run { modal.fechar(); return }
+            val atual = pl.ligacao ?: com.chromebrothers.navegador.regras.LigacaoComOAnterior.PADRAO
+            com.chromebrothers.navegador.regras.LigacaoComOAnterior.entries.forEach { l ->
+                val marcada = l == atual
+                val item = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    background = GradientDrawable().apply {
+                        cornerRadius = 10f * d
+                        setColor(Color.parseColor(if (marcada) "#3A3320" else "#1C2028"))
+                        if (marcada) setStroke(dp(2), Color.parseColor("#E8B04A"))
+                    }
+                    setOnClickListener {
+                        aplicar(P.definirLigacao(projeto, idDoPlano, l, pl.enquadramento))
+                        montar()
+                    }
+                }
+                item.addView(
+                    TextView(activity).apply {
+                        text = "${l.emoji}  ${l.rotulo}" +
+                            if (l == com.chromebrothers.navegador.regras.LigacaoComOAnterior.PADRAO) activity.getString(R.string.estudio_ligacao_padrao) else ""
+                        setTextColor(Color.parseColor("#F4F7FB"))
+                        textSize = 15f
+                    },
+                )
+                item.addView(
+                    TextView(activity).apply {
+                        text = l.explicacao
+                        setTextColor(Color.parseColor("#8A9099"))
+                        textSize = 12f
+                    },
+                )
+                conteudo.addView(item, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
+            }
+            conteudo.addView(
+                TextView(activity).apply {
+                    setText(R.string.estudio_enquadramento)
+                    setTextColor(Color.parseColor("#C4C7CE"))
+                    textSize = 14f
+                    setPadding(0, dp(10), 0, dp(6))
+                },
+            )
+            val fileira = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            val opcoes = listOf<com.chromebrothers.navegador.regras.EnquadramentoDoPlano?>(null) +
+                com.chromebrothers.navegador.regras.EnquadramentoDoPlano.entries
+            opcoes.forEach { e ->
+                val marcado = e == pl.enquadramento
+                fileira.addView(
+                    TextView(activity).apply {
+                        text = e?.rotulo ?: activity.getString(R.string.estudio_enquadramento_livre)
+                        textSize = 13f
+                        setTextColor(Color.parseColor(if (marcado) "#121418" else "#C5CAD3"))
+                        setPadding(dp(12), dp(6), dp(12), dp(6))
+                        background = GradientDrawable().apply {
+                            cornerRadius = 14f * d
+                            setColor(Color.parseColor(if (marcado) "#E8B04A" else "#22262E"))
+                        }
+                        setOnClickListener {
+                            aplicar(P.definirLigacao(projeto, idDoPlano, pl.ligacao ?: atual, e))
+                            montar()
+                        }
+                    },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) },
+                )
+            }
+            conteudo.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(fileira) })
+        }
+
+        montar()
+        modal.botao(activity.getString(R.string.estudio_fechar), ModalEscuroDoNavegador.Botao.PRINCIPAL)
+        modal.mostrar()
+    }
+
+    // ---- referências do plano (com papel) ----
+
+
+    private fun pastaDasReferenciasDoPlano(): File? = idDoProjeto?.let { gravacaoDosProjetos.pastaDasReferencias(it) }
+
+    /** Arquivo de uma referência do plano (só o nome dentro da pasta do projeto: nada de caminho vindo do texto). */
+    private fun arquivoDaReferencia(r: com.chromebrothers.navegador.regras.ReferenciaDoPlano): File? =
+        r.arquivo.takeIf { it.isNotBlank() }?.let { nome -> pastaDasReferenciasDoPlano()?.let { File(it, File(nome).name) } }?.takeIf { it.isFile }
+
+    /** Copia [origem] para a pasta de referências do projeto; devolve o nome do arquivo. Fora da thread principal. */
+    private fun guardarArquivoDeReferencia(origem: File): String? = runCatching {
+        val pasta = pastaDasReferenciasDoPlano()?.apply { mkdirs() } ?: return null
+        val ext = origem.extension.lowercase().takeIf { it in setOf("jpg", "jpeg", "png", "webp") } ?: "jpg"
+        val nome = "ref-" + UUID.randomUUID().toString().take(12) + "." + ext
+        origem.copyTo(File(pasta, nome))
+        nome
+    }.getOrNull()
+
+    private fun rotuloDoBotaoDeReferencias(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo): String {
+        val icones = com.chromebrothers.navegador.regras.PapeisDasReferencias.icones(pl.referencias)
+        return activity.getString(R.string.estudio_referencias_do_plano) + if (icones.isEmpty()) "" else " $icones"
+    }
+
+    /** Referências que vão para o gerador (arquivos; o quadro inicial primeiro); null = o plano não tem nenhuma. */
+    private fun referenciasParaGerar(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo) =
+        if (pl.referencias.isEmpty()) null else pl.referencias
+            .filterNot { it.ehElemento }
+            .sortedBy { if (it.papel == PR.QUADRO_INICIAL) 0 else 1 }
+            .mapNotNull { r -> arquivoDaReferencia(r)?.let { Triple(it, r.nome, r.papel) } }
+
+    private fun abrirReferenciasDoPlano(pl0: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo) {
+        player?.pause()
+        val idDoPlano = pl0.id
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_referencias_titulo, pl0.titulo), larguraDp = 900)
+        modal.mensagem(activity.getString(R.string.estudio_referencias_explicacao))
+        val lista = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        modal.corpo.addView(
+            ScrollView(activity).apply { addView(lista) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (activity.resources.displayMetrics.heightPixels * 0.5f).toInt())
+                .apply { topMargin = dp(8) },
+        )
+        val elementos = runCatching { ElementosDeGeracaoGuardadosNoAparelho(activity.filesDir) }.getOrNull()
+        val miniaturas = mutableMapOf<String, Bitmap?>()
+
+        fun chip(texto: String, marcado: Boolean, aoTocar: (() -> Unit)?) = TextView(activity).apply {
+            text = texto
+            textSize = 12f
+            setTextColor(Color.parseColor(if (marcado) "#121418" else "#C5CAD3"))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * d
+                setColor(Color.parseColor(if (marcado) "#E8B04A" else "#22262E"))
+            }
+            if (aoTocar != null) setOnClickListener { aoTocar() }
+        }
+
+        fun montar() {
+            lista.removeAllViews()
+            val pl = P.plano(projeto, idDoPlano) ?: run { modal.fechar(); return }
+            if (pl.referencias.isEmpty()) lista.addView(textoDaLista(activity.getString(R.string.estudio_referencias_vazio)))
+            pl.referencias.forEach { r ->
+                val item = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    background = GradientDrawable().apply {
+                        cornerRadius = 12f * d
+                        setColor(Color.parseColor("#1C2028"))
+                    }
+                }
+                val imagem = ImageView(activity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    background = GradientDrawable().apply {
+                        cornerRadius = 6f * d
+                        setColor(Color.parseColor("#22262E"))
+                    }
+                    clipToOutline = true
+                    outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                }
+                item.addView(imagem, LinearLayout.LayoutParams(dp(72), dp(72)))
+                val coluna = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), 0, dp(8), 0)
+                }
+                coluna.addView(
+                    TextView(activity).apply {
+                        text = if (r.ehElemento) "@${r.token}" else r.nome.ifBlank { activity.getString(R.string.estudio_referencia_imagem) }
+                        setTextColor(Color.parseColor("#F4F7FB"))
+                        textSize = 14f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                )
+                coluna.addView(
+                    TextView(activity).apply {
+                        text = if (r.ehElemento) activity.getString(R.string.estudio_referencia_de_elemento, r.papel.emoji + " " + r.papel.rotulo)
+                        else r.papel.instrucao.replaceFirstChar { it.uppercase() }
+                        setTextColor(Color.parseColor("#8A9099"))
+                        textSize = 12f
+                        maxLines = 2
+                        setPadding(0, dp(2), 0, dp(6))
+                    },
+                )
+                if (!r.ehElemento) {
+                    // O papel de uma imagem: um toque troca.
+                    val papeis = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    PR.entries.forEach { papel ->
+                        papeis.addView(
+                            chip(papel.emoji + " " + papel.rotulo, papel == r.papel) {
+                                aplicar(P.mudarPapel(projeto, idDoPlano, r.id, papel))
+                                montar()
+                            },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) },
+                        )
+                    }
+                    coluna.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(papeis) })
+                }
+                item.addView(coluna, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                item.addView(botaoDeTexto(activity.getString(R.string.estudio_referencia_tirar)) {
+                    aplicar(P.removerReferencia(projeto, idDoPlano, r.id))
+                    montar()
+                })
+                lista.addView(item, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+                val chave = r.id
+                if (miniaturas.containsKey(chave)) {
+                    miniaturas[chave]?.let { imagem.setImageBitmap(it) }
+                } else {
+                    trabalho.execute {
+                        val arquivo = if (r.ehElemento) {
+                            elementos?.listar()?.firstOrNull { it.token == r.token }?.imagens?.firstOrNull()?.let { elementos.arquivoDoQuadro(it) }
+                        } else {
+                            arquivoDaReferencia(r)
+                        }
+                        val bmp = arquivo?.takeIf { it.isFile }?.let { decodificarReduzida(it, 160) }
+                        principal.post {
+                            miniaturas[chave] = bmp
+                            if (modal.aberto && bmp != null) imagem.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            }
+        }
+
+        fun adicionar(ref: com.chromebrothers.navegador.regras.ReferenciaDoPlano) {
+            aplicar(P.adicionarReferencia(projeto, idDoPlano, ref))
+            montar()
+        }
+
+        fun adicionarArquivo(origem: () -> File?, papel: com.chromebrothers.navegador.regras.PapelDaReferencia, nome: String) {
+            trabalho.execute {
+                val nomeDoArquivo = origem()?.let { guardarArquivoDeReferencia(it) }
+                principal.post {
+                    if (nomeDoArquivo == null) {
+                        Toast.makeText(activity, R.string.estudio_referencia_nao_deu, Toast.LENGTH_SHORT).show()
+                        return@post
+                    }
+                    adicionar(
+                        com.chromebrothers.navegador.regras.ReferenciaDoPlano(
+                            "r-" + UUID.randomUUID().toString().take(8), papel, arquivo = nomeDoArquivo, nome = nome,
+                        ),
+                    )
+                }
+            }
+        }
+
+        montar()
+        modal.botao(activity.getString(R.string.estudio_referencia_mais_elemento), fecha = false) {
+            escolherElementoParaOPlano(elementos) { e ->
+                adicionar(
+                    com.chromebrothers.navegador.regras.ReferenciaDoPlano(
+                        "r-" + UUID.randomUUID().toString().take(8), PR.doTipoDoElemento(e.tipo), token = e.token, nome = e.nome,
+                    ),
+                )
+            }
+        }
+        modal.botao(activity.getString(R.string.estudio_referencia_mais_imagem), fecha = false) {
+            escolherImagemParaOPlano { c ->
+                adicionarArquivo({ Uri.parse(c.uri).path?.let { File(it) }?.takeIf { it.isFile } }, PR.PERSONAGEM, c.titulo.take(60))
+            }
+        }
+        modal.botao(activity.getString(R.string.estudio_referencia_mais_quadro), fecha = false) {
+            val ms = linha.posicaoMs
+            adicionarArquivo(
+                { capturarQuadroEmArquivo(ms) },
+                PR.CLIMA,
+                activity.getString(R.string.estudio_referencia_quadro_em, String.format(Locale("pt", "BR"), "%.1f s", ms / 1000f)),
+            )
+        }
+        modal.botao(activity.getString(R.string.estudio_fechar), ModalEscuroDoNavegador.Botao.PRINCIPAL)
+        modal.mostrar()
+    }
+
+    private fun escolherElementoParaOPlano(
+        repo: ElementosDeGeracaoGuardadosNoAparelho?,
+        aoEscolher: (ElementosDeGeracaoGuardadosNoAparelho.Elemento) -> Unit,
+    ) {
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_referencia_mais_elemento), larguraDp = 900)
+        val lista = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        modal.corpo.addView(
+            ScrollView(activity).apply { addView(lista) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (activity.resources.displayMetrics.heightPixels * 0.55f).toInt()),
+        )
+        val todos = runCatching { repo?.listar() }.getOrNull().orEmpty()
+        if (todos.isEmpty()) lista.addView(textoDaLista(activity.getString(R.string.estudio_referencia_sem_elementos)))
+        todos.forEach { e ->
+            val linhaDoItem = linhaDeEscolha(
+                "@${e.token}",
+                com.chromebrothers.navegador.regras.ElementosDeGeracaoNoPrompt.rotuloDoTipo(e.tipo) +
+                    (e.descricao.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+            ) {
+                modal.fechar()
+                aoEscolher(e)
+            }
+            lista.addView(linhaDoItem.first)
+            trabalho.execute {
+                val bmp = e.imagens.firstOrNull()?.let { repo?.arquivoDoQuadro(it) }?.takeIf { it.isFile }?.let { decodificarReduzida(it, 160) }
+                principal.post { if (bmp != null && modal.aberto) linhaDoItem.second.setImageBitmap(bmp) }
+            }
+        }
+        modal.botao(activity.getString(R.string.estudio_fechar), ModalEscuroDoNavegador.Botao.PRINCIPAL)
+        modal.mostrar()
+    }
+
+    private fun escolherImagemParaOPlano(aoEscolher: (Candidato) -> Unit) {
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_referencia_mais_imagem), larguraDp = 900)
+        val lista = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        modal.corpo.addView(
+            ScrollView(activity).apply { addView(lista) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (activity.resources.displayMetrics.heightPixels * 0.55f).toInt()),
+        )
+        val imagens = imagensCandidatas()
+        if (imagens.isEmpty()) lista.addView(textoDaLista(activity.getString(R.string.estudio_referencia_sem_imagens)))
+        imagens.forEach { c ->
+            val linhaDoItem = linhaDeEscolha(c.titulo, null) {
+                modal.fechar()
+                aoEscolher(c)
+            }
+            lista.addView(linhaDoItem.first)
+            trabalho.execute {
+                val bmp = c.miniatura?.takeIf { it.isFile }?.let { decodificarReduzida(it, 160) }
+                principal.post { if (bmp != null && modal.aberto) linhaDoItem.second.setImageBitmap(bmp) }
+            }
+        }
+        modal.botao(activity.getString(R.string.estudio_fechar), ModalEscuroDoNavegador.Botao.PRINCIPAL)
+        modal.mostrar()
+    }
+
+    /** Aviso dentro de uma lista (o `mensagem` do modal já entra no corpo dele). */
+    private fun textoDaLista(texto: String) = TextView(activity).apply {
+        text = texto
+        setTextColor(Color.parseColor("#C4C7CE"))
+        textSize = 15f
+        setPadding(0, dp(8), 0, dp(8))
+    }
+
+    /** Linha de lista com miniatura (preenchida depois), título e subtítulo. */
+    private fun linhaDeEscolha(titulo: String, subtitulo: String?, aoTocar: () -> Unit): Pair<View, ImageView> {
+        val linhaDoItem = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(6))
+            val toque = android.util.TypedValue()
+            activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, toque, true)
+            setBackgroundResource(toque.resourceId)
+            setOnClickListener { aoTocar() }
+        }
+        val imagem = ImageView(activity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                cornerRadius = 6f * d
+                setColor(Color.parseColor("#22262E"))
+            }
+            clipToOutline = true
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+        }
+        linhaDoItem.addView(imagem, LinearLayout.LayoutParams(dp(64), dp(64)))
+        val coluna = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), 0, 0, 0)
+        }
+        coluna.addView(
+            TextView(activity).apply {
+                text = titulo
+                setTextColor(Color.parseColor("#F4F7FB"))
+                textSize = 14f
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            },
+        )
+        if (subtitulo != null) {
+            coluna.addView(
+                TextView(activity).apply {
+                    text = subtitulo
+                    setTextColor(Color.parseColor("#8A9099"))
+                    textSize = 12f
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                },
+            )
+        }
+        linhaDoItem.addView(coluna, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        return linhaDoItem to imagem
+    }
+
+    // ---- takes do plano ----
+
+    /** A janela de takes aberta (atualiza quando chega take novo). */
+    private class JanelaDeTakes(val modal: ModalEscuroDoNavegador) {
+        var atualizar: (() -> Unit)? = null
+        val aberto: Boolean get() = modal.aberto
+    }
+
+    private var janelaDeTakes: JanelaDeTakes? = null
+
+    /** Uma referência usada num take: o arquivo para mostrar (o quadro, se for vídeo). */
+    private data class RefDoTake(
+        val miniatura: File,
+        val ehVideo: Boolean,
+        val nome: String,
+        val papel: com.chromebrothers.navegador.regras.PapelDaReferencia? = null,
+    )
+
+    /** Registro do catálogo da biblioteca (ele guarda `file:/…`; a lista do Estúdio usa `file:///…`). */
+    private fun registroDoCatalogo(uri: String): com.chromebrothers.navegador.regras.RegistroDaMidiaNoCatalogo? {
+        CatalogoDaMidiaNoAparelho.iniciar(activity)
+        CatalogoDaMidiaNoAparelho.registro(uri)?.let { return it }
+        val caminho = runCatching { Uri.parse(uri).takeIf { it.scheme == "file" }?.path }.getOrNull() ?: return null
+        return CatalogoDaMidiaNoAparelho.registro(File(caminho).toURI().toString())
+            ?: CatalogoDaMidiaNoAparelho.registro(Uri.fromFile(File(caminho)).toString())
+    }
+
+    /** Referências do take: pela receita da geração; senão, pelo catálogo da biblioteca. */
+    private fun refsDoTake(t: com.chromebrothers.navegador.regras.TakeDoPlano): List<RefDoTake> = runCatching {
+        val registro = registroDoCatalogo(t.uri)
+        val guardadas = ReceitasDeGeracaoMcpGuardadasNoAparelho(activity)
+        val idDaReceita = t.idDaReceita.ifBlank { registro?.receita.orEmpty() }
+        val receita = idDaReceita.takeIf { it.isNotBlank() }?.let { guardadas.obter(it) }
+        if (receita != null) {
+            receita.refs.mapNotNull { r ->
+                val arquivo = (if (r.ehVideo) guardadas.arquivoDaRef(r.nomeDoQuadro) else guardadas.arquivoDaRef(r.nomeDoArquivo))
+                    ?: return@mapNotNull null
+                RefDoTake(arquivo, r.ehVideo, r.nome.ifBlank { arquivo.name }, com.chromebrothers.navegador.regras.PapelDaReferencia.de(r.papel))
+            }
+        } else {
+            registro?.refs.orEmpty().mapNotNull { nome ->
+                val absoluto = File(nome)
+                val arquivo = if (absoluto.isAbsolute) absoluto else File(File(activity.filesDir, "refs-de-geracao-da-biblioteca"), nome)
+                arquivo.takeIf { it.isFile }?.let { RefDoTake(it, false, it.name) }
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    /** Todos os vídeos já feitos para o plano: ver, escolher qual entra, gerar mais. */
+    private fun abrirTakes(pl0: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo) {
+        player?.pause()
+        val idDoPlano = pl0.id
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_takes_do_plano, pl0.titulo), larguraDp = 900)
+        val janela = JanelaDeTakes(modal)
+        janelaDeTakes = janela
+        val altura = activity.resources.displayMetrics.heightPixels
+
+        // Prévia do take escolhido.
+        val previa = android.widget.VideoView(activity)
+        val caixaDaPrevia = FrameLayout(activity).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(previa, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        }
+        modal.corpo.addView(caixaDaPrevia, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (altura * 0.28f).toInt()))
+        previa.setOnPreparedListener { mp -> mp.isLooping = true; previa.start() }
+        previa.setOnErrorListener { _, _, _ -> true }
+        var emPrevia: String? = null
+        val novosNaJanela = mutableSetOf<String>()
+        fun mostrar(uri: String) {
+            if (emPrevia == uri) return
+            emPrevia = uri
+            runCatching { previa.setVideoURI(Uri.parse(uri)) }
+        }
+
+        val lista = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val rolagem = ScrollView(activity).apply { addView(lista) }
+        modal.corpo.addView(rolagem, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (altura * 0.36f).toInt()).apply { topMargin = dp(10) })
+        val formatoDaData = SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR"))
+
+        fun selo(texto: String, cor: String) = TextView(activity).apply {
+            text = texto
+            textSize = 11f
+            setTextColor(Color.parseColor("#121418"))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = GradientDrawable().apply {
+                cornerRadius = 10f * d
+                setColor(Color.parseColor(cor))
+            }
+        }
+
+        fun montar() {
+            lista.removeAllViews()
+            val pl = P.plano(projeto, idDoPlano) ?: run { modal.fechar(); return }
+            val emUso = P.takeEmUso(projeto, pl)
+            if (pl.takes.isEmpty()) {
+                lista.addView(textoDaLista(activity.getString(R.string.estudio_takes_vazio)))
+            }
+            // Mais novo primeiro.
+            pl.takes.sortedByDescending { it.criadoEmMs }.forEach { t ->
+                val usado = emUso?.id == t.id
+                val item = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    background = GradientDrawable().apply {
+                        cornerRadius = 12f * d
+                        setColor(Color.parseColor(if (emPrevia == t.uri) "#2A3140" else "#1C2028"))
+                        if (usado) setStroke(dp(2), Color.parseColor("#E8B04A"))
+                    }
+                    setOnClickListener { mostrar(t.uri); montar() }
+                }
+                val miniatura = ImageView(activity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    background = GradientDrawable().apply {
+                        cornerRadius = 6f * d
+                        setColor(Color.parseColor("#22262E"))
+                    }
+                    clipToOutline = true
+                    outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                }
+                item.addView(miniatura, LinearLayout.LayoutParams(dp(144), dp(81)))
+                val coluna = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), 0, 0, 0)
+                }
+                val topo = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                topo.addView(
+                    TextView(activity).apply {
+                        text = t.titulo
+                        setTextColor(Color.parseColor("#F4F7FB"))
+                        textSize = 14f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                )
+                if (usado) topo.addView(selo(activity.getString(R.string.estudio_take_em_uso), "#E8B04A"), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+                if (!t.visto || t.id in novosNaJanela) topo.addView(selo(activity.getString(R.string.estudio_take_novo), "#8AB4F8"), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+                coluna.addView(topo)
+                val origem = t.origem.takeIf { it.isNotBlank() }?.let { bruto ->
+                    OrigemDaMidiaNaBibliotecaDoNavegador.rotulo(bruto).takeIf { it != "Desconhecido" } ?: bruto
+                }
+                val meta = listOfNotNull(
+                    origem,
+                    t.modelo.ifBlank { null },
+                    t.criadoEmMs.takeIf { it > 0 }?.let { formatoDaData.format(Date(it)) },
+                    String.format(Locale("pt", "BR"), "%.1f s", t.duracaoMs / 1000f),
+                ).joinToString(" · ")
+                coluna.addView(
+                    TextView(activity).apply {
+                        text = meta
+                        setTextColor(Color.parseColor("#8A9099"))
+                        textSize = 12f
+                        setPadding(0, dp(2), 0, 0)
+                    },
+                )
+                if (t.prompt.isNotBlank()) {
+                    coluna.addView(
+                        TextView(activity).apply {
+                            text = t.prompt
+                            setTextColor(Color.parseColor("#C5CAD3"))
+                            textSize = 12f
+                            maxLines = 3
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            setPadding(0, dp(4), 0, 0)
+                        },
+                    )
+                }
+                val fileiraDasRefs = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    visibility = View.GONE
+                    setPadding(0, dp(6), 0, 0)
+                }
+                coluna.addView(fileiraDasRefs)
+                val acoes = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(8), 0, 0)
+                }
+                if (!usado) {
+                    acoes.addView(botaoDeTexto(activity.getString(R.string.estudio_take_usar), destaque = true) {
+                        aplicar(P.usarTake(projeto, idDoPlano, t.id, novoIdDeClipe()))
+                        lerQuadrosPorSegundo()
+                        montar()
+                    })
+                }
+                if (t.idDaReceita.isNotBlank()) {
+                    acoes.addView(botaoDeTexto(activity.getString(R.string.estudio_take_gerar_assim)) {
+                        modal.fechar()
+                        P.plano(projeto, idDoPlano)?.let { gerarPlano(it, t.idDaReceita) }
+                    })
+                }
+                if (!usado) {
+                    acoes.addView(botaoDeTexto(activity.getString(R.string.estudio_take_tirar)) {
+                        aplicar(P.removerTake(projeto, idDoPlano, t.id))
+                        if (emPrevia == t.uri) emPrevia = null
+                        montar()
+                    })
+                }
+                coluna.addView(acoes)
+                item.addView(coluna, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                lista.addView(item, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+                trabalho.execute {
+                    val q = quadro(t.uri, minOf(1_000L, t.duracaoMs / 2), 288)
+                    val refs = refsDoTake(t).map { it to decodificarReduzida(it.miniatura, 120) }
+                    principal.post {
+                        if (!modal.aberto) return@post
+                        if (q != null) miniatura.setImageBitmap(q)
+                        if (refs.isEmpty()) return@post
+                        fileiraDasRefs.visibility = View.VISIBLE
+                        fileiraDasRefs.addView(
+                            TextView(activity).apply {
+                                text = activity.getString(R.string.estudio_take_referencias)
+                                setTextColor(Color.parseColor("#8A9099"))
+                                textSize = 12f
+                                setPadding(0, 0, dp(6), 0)
+                            },
+                        )
+                        refs.forEach { (ref, bmp) ->
+                            val caixaDaRef = FrameLayout(activity)
+                            caixaDaRef.addView(
+                                ImageView(activity).apply {
+                                    scaleType = ImageView.ScaleType.CENTER_CROP
+                                    contentDescription = ref.nome
+                                    background = GradientDrawable().apply {
+                                        cornerRadius = 4f * d
+                                        setColor(Color.parseColor("#22262E"))
+                                        if (ref.ehVideo) setStroke(dp(1), Color.parseColor("#8AB4F8"))
+                                    }
+                                    clipToOutline = true
+                                    outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+                                    bmp?.let { setImageBitmap(it) }
+                                    setOnClickListener {
+                                        val papel = ref.papel?.let { "${it.emoji} ${it.rotulo} · " }.orEmpty()
+                                        Toast.makeText(activity, papel + ref.nome, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                FrameLayout.LayoutParams(dp(40), dp(40)),
+                            )
+                            ref.papel?.let { papel ->
+                                caixaDaRef.addView(
+                                    TextView(activity).apply {
+                                        text = papel.emoji
+                                        textSize = 10f
+                                        setPadding(dp(2), 0, dp(2), 0)
+                                        background = GradientDrawable().apply {
+                                            cornerRadius = 4f * d
+                                            setColor(Color.parseColor("#B3000000"))
+                                        }
+                                    },
+                                    FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START),
+                                )
+                            }
+                            fileiraDasRefs.addView(caixaDaRef, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
+                        }
+                    }
+                }
+            }
+        }
+
+        janela.atualizar = { montar() }
+        // Abrir a janela = os takes novos foram vistos (o selo fica nesta janela, para saber quais chegaram).
+        P.plano(projeto, idDoPlano)?.takes?.filterNot { it.visto }?.forEach { novosNaJanela += it.id }
+        mudarSemDesfazer(P.marcarVistos(projeto, idDoPlano))
+        val pl = P.plano(projeto, idDoPlano)
+        (pl?.let { P.takeEmUso(projeto, it) } ?: pl?.takes?.maxByOrNull { it.criadoEmMs })?.let { mostrar(it.uri) }
+        montar()
+        modal.botao(activity.getString(R.string.estudio_take_da_biblioteca), fecha = false) { escolherTakeDaBiblioteca(idDoPlano) }
+        modal.botao(activity.getString(R.string.estudio_gerar_outro_take), fecha = true) {
+            P.plano(projeto, idDoPlano)?.let { gerarPlano(it) }
+        }
+        modal.botao(activity.getString(R.string.estudio_fechar), ModalEscuroDoNavegador.Botao.PRINCIPAL)
+        modal.aoFechar {
+            runCatching { previa.stopPlayback() }
+            if (janelaDeTakes === janela) janelaDeTakes = null
+            // Takes que chegaram com a janela aberta já foram vistos.
+            P.plano(projeto, idDoPlano)?.takeIf { it.takesNovos > 0 }?.let { mudarSemDesfazer(P.marcarVistos(projeto, idDoPlano)) }
+        }
+        modal.mostrar()
+    }
+
+    /** Um vídeo da biblioteca vira take do plano (só na lista; se o plano está vazio, entra na linha do tempo). */
+    private fun escolherTakeDaBiblioteca(idDoPlano: String) {
+        val modal = ModalEscuroDoNavegador(activity, activity.getString(R.string.estudio_take_da_biblioteca), larguraDp = 900)
+        val lista = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        modal.corpo.addView(
+            ScrollView(activity).apply { addView(lista) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (activity.resources.displayMetrics.heightPixels * 0.6f).toInt()),
+        )
+        val videos = candidatos()
+        if (videos.isEmpty()) lista.addView(textoDaLista(activity.getString(R.string.estudio_sem_videos_para_adicionar)))
+        videos.forEach { c ->
+            val linhaDoItem = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
+                val toque = android.util.TypedValue()
+                activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, toque, true)
+                setBackgroundResource(toque.resourceId)
+                setOnClickListener {
+                    modal.fechar()
+                    adicionarTakeDaBiblioteca(idDoPlano, c)
+                }
+            }
+            val imagem = ImageView(activity).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    cornerRadius = 6f * d
+                    setColor(Color.parseColor("#22262E"))
+                }
+                clipToOutline = true
+                outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            }
+            linhaDoItem.addView(imagem, LinearLayout.LayoutParams(dp(96), dp(54)))
+            linhaDoItem.addView(
+                TextView(activity).apply {
+                    text = c.titulo
+                    setTextColor(Color.parseColor("#F4F7FB"))
+                    textSize = 14f
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(12), 0, 0, 0)
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            lista.addView(linhaDoItem)
+            trabalho.execute {
+                val q = c.miniatura?.takeIf { it.isFile }?.let { decodificarReduzida(it, 192) } ?: quadro(c.uri, 1_000, 192)
+                principal.post { if (q != null && modal.aberto) imagem.setImageBitmap(q) }
+            }
+        }
+        modal.botao(activity.getString(R.string.estudio_fechar), ModalEscuroDoNavegador.Botao.PRINCIPAL)
+        modal.mostrar()
+    }
+
+    private fun adicionarTakeDaBiblioteca(idDoPlano: String, c: Candidato) {
+        trabalho.execute {
+            val registro = registroDoCatalogo(c.uri)
+            val base = com.chromebrothers.navegador.regras.TakeDoPlano(
+                id = "t-" + UUID.randomUUID().toString().take(8),
+                uri = c.uri,
+                titulo = c.titulo.take(80).ifBlank { "Vídeo" },
+                duracaoMs = 0,
+                criadoEmMs = System.currentTimeMillis(),
+                origem = registro?.servico.orEmpty(),
+                modelo = registro?.modelo.orEmpty(),
+                prompt = registro?.prompt.orEmpty(),
+                idDaReceita = registro?.receita.orEmpty(),
+            )
+            val take = PlanosDoEstudioEmGeracao.medir(activity, base)
+            principal.post {
+                if (take == null) {
+                    Toast.makeText(activity, R.string.estudio_take_nao_deu, Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                val antes = P.plano(projeto, idDoPlano) ?: return@post
+                val novo = P.adicionarTake(projeto, idDoPlano, take, novoIdDeClipe()) ?: return@post
+                if (!antes.temVideo) aplicar(novo) else mudarSemDesfazer(P.marcarVistos(novo, idDoPlano))
+                lerQuadrosPorSegundo()
+                janelaDeTakes?.let { if (it.aberto) it.atualizar?.invoke() }
+            }
         }
     }
 
@@ -1282,6 +2791,7 @@ class EditorDeVideoDoEstudio(
         botaoExportar.isEnabled = projeto.clipes.isNotEmpty()
         botaoExportar.alpha = if (projeto.clipes.isNotEmpty()) 1f else 0.4f
         atualizarFerramentas()
+        fichaDoPlano?.let { if (it.aberto) it.atualizar?.invoke() }
         atualizarTempo()
     }
 
@@ -1293,7 +2803,17 @@ class EditorDeVideoDoEstudio(
         }
         val audio = linha.audioSelecionado
         val varios = linha.multipla
-        fileiraDosClipes?.visibility = if (audio == null && !varios) View.VISIBLE else View.GONE
+        val plano = linha.planoSelecionado?.let { P.plano(projeto, it) }
+        fileiraDoPlano?.visibility = if (plano != null && !varios) View.VISIBLE else View.GONE
+        if (plano != null) {
+            botaoTakesDoPlano?.visibility = if (plano.takes.isEmpty()) View.GONE else View.VISIBLE
+            botaoTakesDoPlano?.text = if (plano.takesNovos > 0) {
+                activity.getString(R.string.estudio_takes_com_novos, plano.takes.size, plano.takesNovos)
+            } else {
+                activity.getString(R.string.estudio_takes_contagem, plano.takes.size)
+            }
+        }
+        fileiraDosClipes?.visibility = if (audio == null && plano == null && !varios) View.VISIBLE else View.GONE
         fileiraDoAudio?.visibility = if (audio != null && !varios) View.VISIBLE else View.GONE
         fileiraDaSelecao?.visibility = if (varios) View.VISIBLE else View.GONE
         if (varios) {
@@ -1376,6 +2896,8 @@ class EditorDeVideoDoEstudio(
         }
         ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_adicionar)) { escolherClipe() })
         ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_adicionar_audio)) { escolherAudioDoAparelho() })
+        ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_novo_plano)) { pedirPlano(null) })
+        ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_roteiro)) { abrirRoteiro() })
         ferramentas.addView(botaoDeTexto(activity.getString(R.string.estudio_selecionar_varios)) { entrarNoModoDeVarios() })
         fun ferramenta(rotulo: Int, acao: (View) -> Unit) {
             val b = botaoDeTexto(activity.getString(rotulo), aoToque = acao)
@@ -1423,6 +2945,7 @@ class EditorDeVideoDoEstudio(
         fileiraDosClipes = rolagemDosClipes
         vista.addView(rolagemDosClipes)
         vista.addView(montarFerramentasDoAudio().also { fileiraDoAudio = it })
+        vista.addView(montarFerramentasDoPlano().also { fileiraDoPlano = it })
         vista.addView(montarFerramentasDaSelecao().also { fileiraDaSelecao = it })
     }
 
@@ -1764,6 +3287,7 @@ class EditorDeVideoDoEstudio(
                 }
             }
             LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Coluna -> if (acao == AcaoDoCabecalho.NOVA) escolherTrilhaNova()
+            LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Planos -> if (acao == AcaoDoCabecalho.VISIVEL) aplicar(P.alternarVisivel(projeto))
             is LinhaDoTempoDoEditorDeVideo.AlvoDoCabecalho.Trilha -> {
                 val t = T.trilha(projeto, alvo.id) ?: return
                 when (acao) {

@@ -2,7 +2,7 @@ package com.chromebrothers.navegador.regras
 
 /**
  * HTML empacotado do componente "Elementos de geração": cria e edita personagens, cenários, objetos e
- * estilos (nome, descrição e imagens) que os geradores chamam por `@nome` no prompt.
+ * estilos (nome, descrição, imagens e vídeos) que os geradores chamam por `@nome` no prompt.
  */
 object HtmlDoComponenteDeElementosDeGeracaoNaColecao {
     const val ID: String = "geracao-elementos"
@@ -51,6 +51,8 @@ button:disabled { opacity: 0.5; }
 .ref .ordem { position: absolute; left: 3px; top: 3px; background: rgba(0, 0, 0, 0.72); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 8px; pointer-events: none; }
 .ref.arrastando { z-index: 5; opacity: 0.85; }
 .ref.arrastando img { outline: 2px solid #2F6FED; outline-offset: 1px; }
+.ref .selo-video { position: absolute; left: 3px; bottom: 3px; background: rgba(0, 0, 0, 0.78); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 6px; pointer-events: none; }
+#dicaSoltar { font-size: 12px; color: #4a4f57; }
 #contRef, #tokenDoNome { font-size: 12px; color: #4a4f57; font-weight: 400; }
 </style>
 </head>
@@ -58,7 +60,7 @@ button:disabled { opacity: 0.5; }
 <main>
 <h1 id="titulo">Elementos de geração</h1>
 <section id="telaLista" class="bloco-ref">
-<p class="explica">Personagens, cenários, objetos e estilos para reaproveitar. No prompt dos geradores, escreva <b>@nome</b> (ou toque na etiqueta): na hora de gerar, o app troca pela descrição e manda as imagens do elemento como referência.</p>
+<p class="explica">Personagens, cenários, objetos e estilos para reaproveitar. No prompt dos geradores, escreva <b>@nome</b> (ou toque na etiqueta): na hora de gerar, o app troca pela descrição e manda as imagens e vídeos do elemento como referência. Solte aqui uma imagem ou vídeo (arrastando da gaveta, do Visualizador ou de uma página) para começar um elemento novo com ela.</p>
 <button type="button" id="btnNovo" class="principal">＋ Novo elemento</button>
 <div id="vazio" hidden>Nenhum elemento ainda.</div>
 <div id="lista" class="bloco-ref"></div>
@@ -74,7 +76,8 @@ button:disabled { opacity: 0.5; }
 <textarea id="descricao" maxlength="1500" placeholder="Ex.: mulher ruiva de 25 anos, máscara preta, capa amarela"></textarea>
 </label>
 <div class="bloco-ref">
-<div class="titulo">Imagens <span id="contRef"></span></div>
+<div class="titulo">Imagens e vídeos <span id="contRef"></span></div>
+<div id="dicaSoltar">Dá para soltar aqui imagens e vídeos arrastados. Vídeo vai inteiro para modelos de vídeo que aceitam vídeo; nos outros vai um quadro dele.</div>
 <div id="refs"></div>
 <div class="linha">
 <button type="button" id="btnGaleria">Galeria</button>
@@ -91,6 +94,8 @@ button:disabled { opacity: 0.5; }
 </main>
 <script>
 var LIMITE_REFS = 10;
+var LIMITE_VIDEOS = 3;
+var qtdVideos = 0;
 var ICONES = { personagem: "👤", cenario: "🏞️", objeto: "📦", estilo: "🎨" };
 var elStatus = document.getElementById("status");
 var refsEl = document.getElementById("refs");
@@ -145,6 +150,7 @@ function carregarLista() {
     tiposCarregados = true;
   }
   if (typeof r.limiteDeImagens === "number") LIMITE_REFS = r.limiteDeImagens;
+  if (typeof r.limiteDeVideos === "number") LIMITE_VIDEOS = r.limiteDeVideos;
   var lista = document.getElementById("lista");
   lista.innerHTML = "";
   var itens = r.itens || [];
@@ -170,7 +176,8 @@ function carregarLista() {
     nome.textContent = el.nome;
     var meta = document.createElement("div");
     meta.className = "meta";
-    meta.textContent = el.rotulo + " · @" + el.token + " · " + (el.imagens === 1 ? "1 imagem" : el.imagens + " imagens");
+    meta.textContent = el.rotulo + " · @" + el.token + " · " + (el.imagens === 1 ? "1 imagem" : el.imagens + " imagens") +
+      (el.videos ? " · " + (el.videos === 1 ? "1 vídeo" : el.videos + " vídeos") : "");
     texto.appendChild(nome);
     texto.appendChild(meta);
     if (el.descricao) {
@@ -227,10 +234,17 @@ function salvar() {
   var r = ponte(function () { return chromebrothers.salvarElementoGeracao(pedido); });
   if (!r.ok) { mostrar(r.erro || "Não consegui salvar.", true); return; }
   var nome = (r.elemento && r.elemento.nome) || inNome.value;
-  editandoId = null;
-  mostrarTela(false);
+  voltarParaALista();
   carregarLista();
   mostrar("“" + nome + "” salvo. Use @" + ((r.elemento && r.elemento.token) || tokenDe(nome)) + " no prompt.");
+}
+/** Volta à lista com a tela de edição vazia: o que for solto na lista começa um elemento novo. */
+function voltarParaALista() {
+  editandoId = null;
+  if (typeof chromebrothers !== "undefined" && chromebrothers.novoElementoGeracao) {
+    ponte(function () { return chromebrothers.novoElementoGeracao(); });
+  }
+  mostrarTela(false);
 }
 function pintarToken() {
   var t = tokenDe(inNome.value);
@@ -238,10 +252,15 @@ function pintarToken() {
 }
 
 /* ---- Imagens do elemento (mesma ponte das referências dos geradores) ---- */
+function cheio() { return qtdRefs - qtdVideos >= LIMITE_REFS && qtdVideos >= LIMITE_VIDEOS; }
 function atualizarContador() {
-  contRef.textContent = qtdRefs ? "(" + qtdRefs + "/" + LIMITE_REFS + (qtdRefs > 1 ? " · arraste para mudar a ordem" : "") + ")" : "(até " + LIMITE_REFS + ", opcional)";
-  document.getElementById("btnGaleria").disabled = qtdRefs >= LIMITE_REFS;
-  document.getElementById("btnBiblioteca").disabled = qtdRefs >= LIMITE_REFS;
+  var imgs = qtdRefs - qtdVideos;
+  contRef.textContent = qtdRefs
+    ? "(" + imgs + "/" + LIMITE_REFS + (imgs === 1 ? " imagem" : " imagens") + ", " + qtdVideos + "/" + LIMITE_VIDEOS + (qtdVideos === 1 ? " vídeo" : " vídeos") +
+      (qtdRefs > 1 ? " · arraste para mudar a ordem" : "") + ")"
+    : "(até " + LIMITE_REFS + " imagens e " + LIMITE_VIDEOS + " vídeos, opcional)";
+  document.getElementById("btnGaleria").disabled = cheio();
+  document.getElementById("btnBiblioteca").disabled = cheio();
 }
 function abrirReferencia(indice) {
   if (!chromebrothers.abrirReferenciaNoVisor) return;
@@ -298,6 +317,7 @@ function pintarRefs(r) {
   refsEl.innerHTML = "";
   var itens = (r && r.itens) || [];
   qtdRefs = itens.length;
+  qtdVideos = itens.filter(function (it) { return it.video; }).length;
   itens.forEach(function (it, indice) {
     var wrap = document.createElement("div");
     wrap.className = "ref";
@@ -314,6 +334,12 @@ function pintarRefs(r) {
       if (!p.ok) mostrar(p.erro || "Não foi possível remover.", true);
     });
     wrap.appendChild(img);
+    if (it.video) {
+      var selo = document.createElement("span");
+      selo.className = "selo-video";
+      selo.textContent = "▶ " + (it.duracao || "");
+      wrap.appendChild(selo);
+    }
     if (itens.length > 1) {
       var ordem = document.createElement("span");
       ordem.className = "ordem";
@@ -330,10 +356,26 @@ window.__chromebrothersImagemGeracao = function (json) {
   try { r = typeof json === "string" ? JSON.parse(json) : json; } catch (e) { mostrar("Imagem inválida.", true); return; }
   if (!r || !r.ok) { if (r && r.erro) mostrar(r.erro, true); return; }
   if (r.aguardando) { mostrar("Aguardando a escolha da imagem…"); return; }
-  if (r.itens) { pintarRefs(r); mostrar(""); }
+  if (!r.itens) return;
+  if (document.getElementById("telaForm").hidden) {
+    // Soltou na lista: começa um elemento novo já com a mídia.
+    if (!r.itens.length) return;
+    editandoId = null;
+    inNome.value = "";
+    taDesc.value = "";
+    if (selTipo.options.length) selTipo.selectedIndex = 0;
+    pintarRefs(r);
+    pintarToken();
+    mostrarTela(true);
+    mostrar("Mídia recebida. Dê um nome e escolha o tipo do elemento.");
+    inNome.focus();
+    return;
+  }
+  pintarRefs(r);
+  mostrar("");
 };
 function escolher(origem) {
-  if (qtdRefs >= LIMITE_REFS) { mostrar("No máximo " + LIMITE_REFS + " imagens.", true); return; }
+  if (cheio()) { mostrar("No máximo " + LIMITE_REFS + " imagens e " + LIMITE_VIDEOS + " vídeos.", true); return; }
   var r = ponte(function () { return chromebrothers.escolherImagemGeracao(origem); });
   if (!r.ok) { mostrar(r.erro || "Não foi possível escolher a imagem.", true); return; }
   if (r.aguardando) mostrar("Aguardando a escolha da imagem…");
@@ -349,7 +391,7 @@ window.__chromebrothersElementosMudaram = function () {
 
 document.getElementById("btnNovo").addEventListener("click", novo);
 document.getElementById("btnSalvar").addEventListener("click", salvar);
-document.getElementById("btnCancelar").addEventListener("click", function () { editandoId = null; mostrarTela(false); mostrar(""); carregarLista(); });
+document.getElementById("btnCancelar").addEventListener("click", function () { voltarParaALista(); mostrar(""); carregarLista(); });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });
 document.getElementById("btnLimpar").addEventListener("click", limpar);
@@ -357,7 +399,13 @@ inNome.addEventListener("input", pintarToken);
 document.addEventListener("visibilitychange", function () {
   if (!document.hidden && document.getElementById("telaForm").hidden) carregarLista();
 });
-document.addEventListener("DOMContentLoaded", carregarLista);
+document.addEventListener("DOMContentLoaded", function () {
+  // Começa na lista com a tela de edição vazia (soltar aqui começa um elemento novo).
+  if (typeof chromebrothers !== "undefined" && chromebrothers.novoElementoGeracao) {
+    ponte(function () { return chromebrothers.novoElementoGeracao(); });
+  }
+  carregarLista();
+});
 </script>
 </body>
 </html>

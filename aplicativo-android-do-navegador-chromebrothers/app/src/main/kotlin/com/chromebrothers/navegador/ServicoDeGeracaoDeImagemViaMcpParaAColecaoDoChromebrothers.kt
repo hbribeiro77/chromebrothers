@@ -56,6 +56,8 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     private val pastaDasMiniaturasDosCards: File,
     /** `content://` ainda existe? (card cuja mídia foi movida para a Galeria). */
     private val existeConteudo: (String) -> Boolean = { true },
+    /** Rascunho dos geradores (referências e formulário): sobrevive a fechar o app. null = só em memória. */
+    private val pastaDosRascunhos: File? = null,
 ) {
     /**
      * Imagem: [bytes] é a própria imagem. Vídeo: [bytes] é um quadro JPEG (prévia/metadados)
@@ -69,6 +71,8 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         val duracaoMs: Long = 0L,
         /** false quando [video] é a cópia permanente da receita ("Usar de novo"): limpar o slot não apaga. */
         val apagarAoLimpar: Boolean = true,
+        /** Papel dado no plano do Estúdio (vira instrução no prompt); null = referência comum. */
+        val papel: com.chromebrothers.navegador.regras.PapelDaReferencia? = null,
     ) {
         val ehVideo: Boolean get() = video != null
     }
@@ -89,6 +93,96 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         // Imagens do elemento aberto na tela "Elementos de geração".
         ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO to mutableListOf<Referencia>(),
     )
+
+    // ---------- Rascunho dos geradores (sobrevive a fechar o app) ----------
+
+    private val gravacaoDosRascunhos = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val assinaturaGravada = mutableMapOf<String, List<Int>>()
+
+    private fun pastaDosSlots(tipo: String): File? = pastaDosRascunhos?.let { File(it, "slots-$tipo") }
+
+    /** A lista do [tipo] mudou desde a última gravação? Então grava (fora da thread). Chamar com [trava]. */
+    private fun agendarGravacaoDosSlotsLocked(tipo: String) {
+        val pasta = pastaDosSlots(tipo) ?: return
+        val lista = referencias(tipo).toList()
+        val assinatura = lista.map { System.identityHashCode(it) }
+        if (assinaturaGravada[tipo] == assinatura) return
+        assinaturaGravada[tipo] = assinatura
+        gravacaoDosRascunhos.execute {
+            runCatching {
+                pasta.mkdirs()
+                pasta.listFiles()?.forEach { it.delete() }
+                val itens = org.json.JSONArray()
+                lista.forEachIndexed { i, ref ->
+                    val nomeDoArquivo = "ref-$i.bin"
+                    File(pasta, nomeDoArquivo).writeBytes(ref.bytes)
+                    val o = org.json.JSONObject()
+                        .put("arquivo", nomeDoArquivo)
+                        .put("nome", ref.nome)
+                        .put("mime", ref.mime)
+                        .put("apagarAoLimpar", ref.apagarAoLimpar)
+                    ref.video?.let { o.put("video", it.absolutePath).put("duracaoMs", ref.duracaoMs) }
+                    ref.papel?.let { o.put("papel", it.id) }
+                    itens.put(o)
+                }
+                val tmp = File(pasta, "manifesto.json.tmp")
+                tmp.writeText(org.json.JSONObject().put("itens", itens).toString())
+                tmp.renameTo(File(pasta, "manifesto.json"))
+            }
+        }
+    }
+
+    /**
+     * Ao abrir o app: as referências que estavam nos geradores voltam. Vídeo que sumiu do aparelho fica de fora.
+     * Devolve os vídeos que continuam em uso (para limpar os órfãos da pasta de vídeos de referência).
+     */
+    fun restaurarRascunhos(): Set<String> {
+        val emUso = mutableSetOf<String>()
+        referenciasPorTipo.keys.forEach { tipo ->
+            val pasta = pastaDosSlots(tipo) ?: return@forEach
+            val manifesto = File(pasta, "manifesto.json").takeIf { it.isFile } ?: return@forEach
+            val itens = runCatching { org.json.JSONObject(manifesto.readText()).optJSONArray("itens") }.getOrNull() ?: return@forEach
+            val refs = (0 until itens.length()).mapNotNull { i ->
+                val o = itens.optJSONObject(i) ?: return@mapNotNull null
+                val bytes = runCatching { File(pasta, File(o.optString("arquivo")).name).readBytes() }.getOrNull() ?: return@mapNotNull null
+                val video = o.optString("video").takeIf { it.isNotBlank() }?.let { File(it) }
+                if (video != null && !video.isFile) return@mapNotNull null
+                video?.let { emUso += it.absolutePath }
+                Referencia(
+                    bytes, o.optString("nome"), o.optString("mime", "image/jpeg"), video, o.optLong("duracaoMs"),
+                    apagarAoLimpar = o.optBoolean("apagarAoLimpar", true),
+                    papel = com.chromebrothers.navegador.regras.PapelDaReferencia.de(o.optString("papel")),
+                )
+            }
+            synchronized(trava) {
+                val lista = referencias(tipo)
+                if (lista.isEmpty()) {
+                    lista += refs
+                    assinaturaGravada[tipo] = lista.map { System.identityHashCode(it) }
+                }
+            }
+        }
+        return emUso
+    }
+
+    private fun arquivoDoFormulario(tipo: String): File? = pastaDosRascunhos?.let { File(it, "formulario-${File(tipo).name}.json") }
+
+    /** Prompt e escolhas do formulário do gerador [tipo] (o HTML manda a cada mudança). */
+    fun guardarFormulario(tipo: String, json: String) {
+        val arquivo = arquivoDoFormulario(tipo) ?: return
+        if (runCatching { org.json.JSONObject(json) }.isFailure) return
+        gravacaoDosRascunhos.execute {
+            runCatching {
+                arquivo.parentFile?.mkdirs()
+                val tmp = File(arquivo.parentFile, arquivo.name + ".tmp")
+                tmp.writeText(json)
+                tmp.renameTo(arquivo)
+            }
+        }
+    }
+
+    fun formularioGuardado(tipo: String): String =
+        arquivoDoFormulario(tipo)?.takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() } ?: "{}"
 
     /** Personagens/cenários citados por `@nome` nos prompts (definido pela Activity). */
     @Volatile var elementos: ElementosDeGeracaoGuardadosNoAparelho? = null
@@ -178,7 +272,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     /** Quantas imagens/vídeos o modelo escolhido agora no gerador [tipo] aceita. */
     fun limiteAtual(tipo: String): LimitesDeReferenciaDosModelos.Efetivo =
         if (tipo == ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO) {
-            LimitesDeReferenciaDosModelos.Efetivo(ElementosDeGeracaoNoPrompt.LIMITE_DE_IMAGENS, 0)
+            LimitesDeReferenciaDosModelos.Efetivo(ElementosDeGeracaoNoPrompt.LIMITE_DE_IMAGENS, ElementosDeGeracaoNoPrompt.LIMITE_DE_VIDEOS)
         } else if (tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO) {
             limiteDe(tipo, mcpsDoVideoAtual, modeloDoVideoAtual)
         } else {
@@ -211,23 +305,62 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     fun aceitaVideoNoModeloAtual(): Boolean =
         ReferenciaDeVideoNaGeracaoMcp.aceitaEmTodos(mcpsDoVideoAtual, modeloDoVideoAtual)
 
-    /** Acrescenta um vídeo de referência (já copiado para o cache do app). */
-    fun adicionarReferenciaDeVideo(video: File, nome: String, quadroJpeg: ByteArray, duracaoMs: Long): String {
+    /**
+     * Acrescenta um vídeo de referência (já copiado para o cache do app). Só o gerador de vídeo e a tela
+     * de elementos ([tipo] "elemento") guardam vídeo.
+     */
+    fun adicionarReferenciaDeVideo(
+        video: File,
+        nome: String,
+        quadroJpeg: ByteArray,
+        duracaoMs: Long,
+        tipo: String = ReceitaDeGeracaoMcp.TIPO_VIDEO,
+    ): String {
+        val destino = if (tipo == ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO) tipo else ReceitaDeGeracaoMcp.TIPO_VIDEO
         synchronized(trava) {
-            // Vídeo de referência só existe no gerador de vídeo.
-            val referencias = referencias(ReceitaDeGeracaoMcp.TIPO_VIDEO)
-            val limite = limiteAtual(ReceitaDeGeracaoMcp.TIPO_VIDEO)
+            val referencias = referencias(destino)
+            val limite = limiteAtual(destino)
             if (referencias.count { it.ehVideo } >= limite.videos) {
                 runCatching { video.delete() }
                 return RespostaJsonDaPonteDeGeracaoMcp.erro(
-                    if (limite.videos == 0) "Este modelo não aceita vídeo de referência."
-                    else "Este modelo aceita até ${limite.videos} ${if (limite.videos == 1) "vídeo" else "vídeos"} de referência.",
+                    when {
+                        destino == ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO -> "Um elemento guarda até ${limite.videos} vídeos."
+                        limite.videos == 0 -> "Este modelo não aceita vídeo de referência."
+                        else -> "Este modelo aceita até ${limite.videos} ${if (limite.videos == 1) "vídeo" else "vídeos"} de referência."
+                    },
                 )
             }
             referencias += Referencia(quadroJpeg, nome.ifBlank { video.name }, "video/mp4", video, duracaoMs)
-            return jsonDasReferenciasLocked(ReceitaDeGeracaoMcp.TIPO_VIDEO)
+            return jsonDasReferenciasLocked(destino)
         }
     }
+
+    /** Um quadro do começo de [video] em JPEG (a miniatura da referência de vídeo). */
+    private fun quadroDoVideo(video: File): ByteArray? = runCatching {
+        val r = android.media.MediaMetadataRetriever()
+        try {
+            r.setDataSource(video.absolutePath)
+            val b = r.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return@runCatching null
+            val lado = maxOf(b.width, b.height)
+            val reduzido = if (lado > 720) Bitmap.createScaledBitmap(b, b.width * 720 / lado, b.height * 720 / lado, true) else b
+            ByteArrayOutputStream().use { saida ->
+                reduzido.compress(Bitmap.CompressFormat.JPEG, 85, saida)
+                saida.toByteArray()
+            }
+        } finally {
+            r.release()
+        }
+    }.getOrNull()
+
+    private fun duracaoDoVideo(video: File): Long = runCatching {
+        val r = android.media.MediaMetadataRetriever()
+        try {
+            r.setDataSource(video.absolutePath)
+            r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } finally {
+            r.release()
+        }
+    }.getOrDefault(0L)
 
     fun quantidadeDeVideosDeReferencia(): Int =
         synchronized(trava) { referencias(ReceitaDeGeracaoMcp.TIPO_VIDEO).count { it.ehVideo } }
@@ -562,6 +695,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             val referencias = referencias(tipo)
             referencias.forEach(::apagarArquivoDoSlot)
             referencias.clear()
+            agendarGravacaoDosSlotsLocked(tipo)
         }
     }
 
@@ -618,12 +752,14 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     fun jsonDasReferencias(tipo: String): String = synchronized(trava) { jsonDasReferenciasLocked(tipo) }
 
     private fun jsonDasReferenciasLocked(tipo: String): String {
+        agendarGravacaoDosSlotsLocked(tipo)
         val referencias = referencias(tipo)
         val itens = org.json.JSONArray()
         referencias.forEach { ref ->
             val item = org.json.JSONObject()
                 .put("previewDataUrl", previewDataUrl(ref.bytes))
                 .put("nome", ref.nome)
+            ref.papel?.let { item.put("papel", it.emoji + " " + it.rotulo) }
             if (ref.ehVideo) {
                 item.put("video", true)
                 item.put("duracaoMs", ref.duracaoMs)
@@ -688,8 +824,9 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
 
     private fun iniciarImagensComElementos(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
         val comElementos = aplicarElementos(ReceitaDeGeracaoMcp.TIPO_IMAGEM, pedidoJson)
-            ?: return iniciarImagens(pedidoJson, aoCard, aoTerminarCard, refsFixas = null, receitaExistente = null)
-        return iniciarImagens(comElementos.first, aoCard, aoTerminarCard, refsFixas = comElementos.second, receitaExistente = null)
+        // Quadro-chave de um plano do Estúdio: as referências com papel viram instruções no prompt.
+        val json = aplicarPapeis(ReceitaDeGeracaoMcp.TIPO_IMAGEM, comElementos?.first ?: pedidoJson, comElementos?.second)
+        return iniciarImagens(json, aoCard, aoTerminarCard, refsFixas = comElementos?.second, receitaExistente = null)
     }
 
     // ---------- Elementos de geração (@nome no prompt) ----------
@@ -699,40 +836,76 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
      * Devolve (pedido reescrito, referências) ou null se o prompt não cita nenhum elemento.
      */
     private fun aplicarElementos(tipo: String, pedidoJson: String): Pair<String, List<Referencia>>? {
-        val repo = elementos ?: return null
         val obj = runCatching { org.json.JSONObject(pedidoJson) }.getOrNull() ?: return null
         val prompt = obj.optString("prompt")
+        val mcps = obj.optJSONArray("mcps")?.let { a -> (0 until a.length()).map { a.optString(it).trim().lowercase() } }
+            ?.filter { it.isNotEmpty() }.orEmpty()
+        val limite = limiteDe(tipo, mcps, obj.optString("modelo"))
+        val doSlot = if (obj.optBoolean("temReferencia")) synchronized(trava) { referencias(tipo).toList() } else emptyList()
+        val m = midiasDosElementos(tipo, prompt, limite, doSlot.count { !it.ehVideo }, doSlot.count { it.ehVideo }, filmeEmIngles(obj)) ?: return null
+        val refs = m.imagens + doSlot + m.videos
+        obj.put("prompt", m.prompt)
+        obj.put("temReferencia", refs.isNotEmpty())
+        return obj.toString() to refs
+    }
+
+    /** Pedido de um plano do Estúdio de um filme em inglês: as instruções que o app acrescenta vão em inglês. */
+    private fun filmeEmIngles(pedido: org.json.JSONObject): Boolean = pedido.optJSONObject("estudio")?.optString("idioma") == "en"
+
+    /** O que os elementos citados num prompt mandam: o prompt expandido, as imagens (antes das do gerador) e os vídeos. */
+    private class MidiasDosElementos(val prompt: String, val imagens: List<Referencia>, val videos: List<Referencia>, val tokens: List<String>, val tokensDosVideos: List<String>)
+
+    /**
+     * Elementos citados por `@nome` no [prompt]: as imagens deles vão antes das do gerador, até o limite do
+     * modelo. Vídeo do elemento: inteiro se o gerador é de vídeo e o modelo aceita vídeo (até as vagas de
+     * vídeo); senão vai o quadro dele, como imagem. null = o prompt não cita nenhum elemento.
+     */
+    private fun midiasDosElementos(
+        tipo: String,
+        prompt: String,
+        limite: LimitesDeReferenciaDosModelos.Efetivo,
+        imagensNoSlot: Int,
+        videosNoSlot: Int,
+        ingles: Boolean = false,
+    ): MidiasDosElementos? {
+        val repo = elementos ?: return null
         if (ElementosDeGeracaoNoPrompt.mencoes(prompt).isEmpty()) return null
         val todos = repo.listar()
         val porToken = todos.associateBy { it.token }
         if (ElementosDeGeracaoNoPrompt.mencoes(prompt).none { it in porToken }) return null
-        val mcps = obj.optJSONArray("mcps")?.let { a -> (0 until a.length()).map { a.optString(it).trim().lowercase() } }
-            ?.filter { it.isNotEmpty() }.orEmpty()
-        val limite = limiteDe(tipo, mcps, obj.optString("modelo"))
-        val temReferencia = obj.optBoolean("temReferencia")
-        val doSlot = if (temReferencia) {
-            synchronized(trava) { referencias(tipo).toList() }
-        } else {
-            emptyList()
-        }
-        val vagas = limite.imagens - doSlot.count { !it.ehVideo }
+        val videoInteiro = tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO && limite.videos > 0
+        fun comoImagem(e: ElementosDeGeracaoGuardadosNoAparelho.Elemento) = if (videoInteiro) e.imagens.filterNot { it.ehVideo } else e.imagens
         val expansao = ElementosDeGeracaoNoPrompt.expandir(
             prompt,
-            todos.map { ElementosDeGeracaoNoPrompt.Resumo(it.token, it.nome, it.descricao, it.imagens.size) },
+            todos.map { ElementosDeGeracaoNoPrompt.Resumo(it.token, it.nome, it.descricao, comoImagem(it).size) },
             aceitaImagem = limite.imagens > 0,
-            vagas = vagas,
+            vagas = limite.imagens - imagensNoSlot,
+            ingles = ingles,
         )
-        val dosElementos = expansao.usados.flatMap { t ->
+        val tokens = mutableListOf<String>()
+        val imagens = expansao.usados.flatMap { t ->
             val e = porToken.getValue(t)
-            e.imagens.take(expansao.imagensPorElemento[t] ?: 0).mapNotNull { im ->
-                val bytes = runCatching { repo.arquivoDa(im).readBytes() }.getOrNull() ?: return@mapNotNull null
-                Referencia(bytes, im.nome.ifBlank { "${e.token}.jpg" }, im.mime)
+            comoImagem(e).take(expansao.imagensPorElemento[t] ?: 0).mapNotNull { im ->
+                val bytes = runCatching { repo.arquivoDoQuadro(im).readBytes() }.getOrNull() ?: return@mapNotNull null
+                tokens += t
+                Referencia(bytes, im.nome.ifBlank { "${e.token}.jpg" }, if (im.ehVideo) "image/jpeg" else im.mime)
             }
         }
-        val refs = dosElementos + doSlot
-        obj.put("prompt", expansao.prompt)
-        obj.put("temReferencia", refs.isNotEmpty())
-        return obj.toString() to refs
+        val tokensDosVideos = mutableListOf<String>()
+        val videos = if (!videoInteiro) emptyList() else {
+            var vagas = limite.videos - videosNoSlot
+            expansao.usados.flatMap { t ->
+                porToken.getValue(t).imagens.filter { it.ehVideo }.mapNotNull { im ->
+                    if (vagas <= 0) return@mapNotNull null
+                    val arquivo = repo.arquivoDa(im).takeIf { it.isFile } ?: return@mapNotNull null
+                    val quadro = runCatching { repo.arquivoDoQuadro(im).readBytes() }.getOrNull() ?: return@mapNotNull null
+                    vagas--
+                    tokensDosVideos += t
+                    Referencia(quadro, im.nome.ifBlank { arquivo.name }, im.mime, arquivo, im.duracaoMs, apagarAoLimpar = false)
+                }
+            }
+        }
+        return MidiasDosElementos(expansao.prompt, imagens, videos, tokens, tokensDosVideos)
     }
 
     private fun jsonDoElemento(e: ElementosDeGeracaoGuardadosNoAparelho.Elemento, comMiniatura: Boolean): org.json.JSONObject {
@@ -743,9 +916,10 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             .put("nome", e.nome)
             .put("token", e.token)
             .put("descricao", e.descricao)
-            .put("imagens", e.imagens.size)
+            .put("imagens", e.imagens.count { !it.ehVideo })
+            .put("videos", e.imagens.count { it.ehVideo })
         if (comMiniatura) {
-            val primeira = e.imagens.firstOrNull()?.let { runCatching { elementos?.arquivoDa(it)?.readBytes() }.getOrNull() }
+            val primeira = e.imagens.firstOrNull()?.let { runCatching { elementos?.arquivoDoQuadro(it)?.readBytes() }.getOrNull() }
             o.put("miniatura", primeira?.let { previewDataUrl(it) }.orEmpty())
         }
         return o
@@ -759,7 +933,8 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         val tipos = org.json.JSONArray()
         ElementosDeGeracaoNoPrompt.TIPOS.forEach { (id, rotulo) -> tipos.put(org.json.JSONObject().put("id", id).put("rotulo", rotulo)) }
         return org.json.JSONObject().put("ok", true).put("itens", itens).put("tipos", tipos)
-            .put("limiteDeImagens", ElementosDeGeracaoNoPrompt.LIMITE_DE_IMAGENS).toString()
+            .put("limiteDeImagens", ElementosDeGeracaoNoPrompt.LIMITE_DE_IMAGENS)
+            .put("limiteDeVideos", ElementosDeGeracaoNoPrompt.LIMITE_DE_VIDEOS).toString()
     }
 
     /** Começa um elemento novo: esvazia as imagens da tela de edição. */
@@ -774,8 +949,10 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         val repo = elementos ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Elementos indisponíveis.")
         val e = repo.obter(id) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Esse elemento não existe mais.")
         val novas = e.imagens.mapNotNull { im ->
-            val bytes = runCatching { repo.arquivoDa(im).readBytes() }.getOrNull() ?: return@mapNotNull null
-            Referencia(bytes, im.nome, im.mime)
+            val bytes = runCatching { repo.arquivoDoQuadro(im).readBytes() }.getOrNull() ?: return@mapNotNull null
+            // Vídeo: o arquivo é o do próprio elemento (limpar a tela não pode apagá-lo).
+            if (im.ehVideo) Referencia(bytes, im.nome, im.mime, repo.arquivoDa(im).takeIf { it.isFile } ?: return@mapNotNull null, im.duracaoMs, apagarAoLimpar = false)
+            else Referencia(bytes, im.nome, im.mime)
         }
         val refs = synchronized(trava) {
             val lista = referencias(ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO)
@@ -795,8 +972,11 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         val o = runCatching { org.json.JSONObject(json) }.getOrNull()
             ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Pedido inválido.")
         val imagens = synchronized(trava) {
-            referencias(ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO).filterNot { it.ehVideo }
-                .map { Triple(it.bytes, it.nome, mimeDaImagem(it.bytes)) }
+            referencias(ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO).map {
+                ElementosDeGeracaoGuardadosNoAparelho.MidiaParaSalvar(
+                    it.bytes, it.nome, if (it.ehVideo) it.mime else mimeDaImagem(it.bytes), it.video, it.duracaoMs,
+                )
+            }
         }
         val resultado = repo.salvar(
             id = idDoElementoEmEdicao,
@@ -1153,8 +1333,118 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
 
     private fun iniciarVideosComElementos(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
         val comElementos = aplicarElementos(ReceitaDeGeracaoMcp.TIPO_VIDEO, pedidoJson)
-            ?: return iniciarVideos(pedidoJson, aoCard, aoTerminarCard, refsFixas = null, receitaExistente = null)
-        return iniciarVideos(comElementos.first, aoCard, aoTerminarCard, refsFixas = comElementos.second, receitaExistente = null)
+        val json = aplicarPapeis(ReceitaDeGeracaoMcp.TIPO_VIDEO, comElementos?.first ?: pedidoJson, comElementos?.second)
+        return iniciarVideos(json, aoCard, aoTerminarCard, refsFixas = comElementos?.second, receitaExistente = null)
+    }
+
+    /**
+     * Referências com papel (vindas de um plano do Estúdio): uma linha no fim do prompt para cada imagem,
+     * na ordem em que vão para o modelo ("Imagem de referência 3: use somente a paleta…").
+     * [refsFixas]: as finais, quando os elementos já as montaram; null = as do gerador.
+     */
+    private fun aplicarPapeis(tipo: String, pedidoJson: String, refsFixas: List<Referencia>?): String {
+        val obj = runCatching { org.json.JSONObject(pedidoJson) }.getOrNull() ?: return pedidoJson
+        val refs = refsFixas ?: if (obj.optBoolean("temReferencia")) synchronized(trava) { referencias(tipo).toList() } else emptyList()
+        val papeis = refs.filterNot { it.ehVideo }.map { it.papel }
+        val prompt = obj.optString("prompt")
+        val novo = com.chromebrothers.navegador.regras.PapeisDasReferencias.comInstrucoes(prompt, papeis, filmeEmIngles(obj))
+        if (novo == prompt) return pedidoJson
+        return obj.put("prompt", novo).toString()
+    }
+
+    /** Uma imagem da prévia, na ordem em que vai para o modelo. [elemento]: token, se veio de um elemento. */
+    class ImagemDaPrevia(
+        val bytes: ByteArray,
+        val nome: String,
+        val papel: com.chromebrothers.navegador.regras.PapelDaReferencia?,
+        val elemento: String,
+        /** Já estava no gerador (não veio do plano). */
+        val doGerador: Boolean,
+        /** Vai como vídeo de referência inteiro ([bytes] = um quadro dele). */
+        val video: Boolean = false,
+    )
+
+    class PreviaDaGeracao(val prompt: String, val imagens: List<ImagemDaPrevia>, val modelo: String, val mcps: List<String>)
+
+    /**
+     * O que um plano do Estúdio mandaria ao gerador [tipo], sem mudar nada: as mesmas contas do Gerar
+     * ([usarReferenciasDoPlano] + elementos + papéis), com o modelo e os MCPs escolhidos agora no gerador.
+     * Lê disco: fora da thread principal.
+     */
+    fun previaDoPlano(
+        tipo: String,
+        prompt: String,
+        itens: List<Triple<File, String, com.chromebrothers.navegador.regras.PapelDaReferencia>>?,
+        substituir: Boolean,
+        ingles: Boolean = false,
+        videoDoAnterior: File? = null,
+    ): PreviaDaGeracao {
+        val ehVideo = tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO
+        val doPlano = itens.orEmpty().mapNotNull { (arquivo, nome, papel) ->
+            val bytes = runCatching { arquivo.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            ImagemDaPrevia(bytes, nome.ifBlank { arquivo.name }, papel, "", doGerador = false)
+        }
+        val atuais = synchronized(trava) {
+            referencias(tipo).filterNot { it.ehVideo }.map { ImagemDaPrevia(it.bytes, it.nome, it.papel, "", doGerador = true) }
+        }
+        val modelo = if (ehVideo) modeloDoVideoAtual else modeloDaImagemAtual
+        val mcps = if (ehVideo) mcpsDoVideoAtual else mcpsDaImagemAtual
+        val limite = limiteAtual(tipo)
+        // As do gerador que ficam; as do plano entram (o quadro inicial na frente).
+        val slots = if (itens == null) {
+            atuais
+        } else {
+            val ficam = if (substituir) emptyList() else atuais.filter { it.papel == null }
+            val inicio = doPlano.filter { it.papel == com.chromebrothers.navegador.regras.PapelDaReferencia.QUADRO_INICIAL }
+            (inicio + ficam + (doPlano - inicio.toSet())).take(LimitesDeReferenciaDosModelos.TETO)
+        }
+        // Elementos citados: as imagens deles vão antes das do gerador; os vídeos (se o modelo aceita) depois.
+        // O fim do vídeo anterior (continua e corta) vai como vídeo, se o modelo aceita.
+        val videoDoPlano = videoDoAnterior?.takeIf { ehVideo && limite.videos > 0 && it.isFile }
+            ?.let { v -> quadroDoVideo(v)?.let { ImagemDaPrevia(it, v.name, null, "", doGerador = false, video = true) } }
+        val m = midiasDosElementos(tipo, prompt, limite, slots.size, if (videoDoPlano != null) 1 else 0, ingles)
+        val texto = m?.prompt ?: prompt
+        val dosElementos = m?.imagens.orEmpty().mapIndexed { i, r -> ImagemDaPrevia(r.bytes, r.nome, null, m!!.tokens[i], doGerador = false) }
+        val videosDosElementos = m?.videos.orEmpty().mapIndexed { i, r ->
+            ImagemDaPrevia(r.bytes, r.nome, null, m!!.tokensDosVideos[i], doGerador = false, video = true)
+        }
+        val imagens = dosElementos + slots
+        val final = com.chromebrothers.navegador.regras.PapeisDasReferencias.comInstrucoes(texto, imagens.map { it.papel }, ingles)
+        return PreviaDaGeracao(final, imagens + listOfNotNull(videoDoPlano) + videosDosElementos, modelo, mcps)
+    }
+
+    /**
+     * Gerar um plano do Estúdio: as referências do plano (com papel) tomam o lugar das do gerador [tipo].
+     * Devolve o JSON das referências (como [jsonDasReferencias]). Lê disco: fora da thread principal.
+     */
+    fun usarReferenciasDoPlano(
+        tipo: String,
+        itens: List<Triple<File, String, com.chromebrothers.navegador.regras.PapelDaReferencia>>,
+        substituir: Boolean = true,
+        /** Continua e corta: o fim do vídeo anterior, como vídeo de referência (o arquivo passa a ser do slot). */
+        videoDoAnterior: File? = null,
+    ): String {
+        val imagens = itens.mapNotNull { (arquivo, nome, papel) ->
+            val bytes = runCatching { arquivo.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            Referencia(bytes, nome.ifBlank { arquivo.name }, mimeDaImagem(bytes), papel = papel)
+        }
+        val video = videoDoAnterior?.takeIf { it.isFile && limiteAtual(tipo).videos > 0 }?.let { v ->
+            quadroDoVideo(v)?.let { Referencia(it, v.name, "video/mp4", v, duracaoDoVideo(v)) }
+        }
+        if (video == null) videoDoAnterior?.let { runCatching { it.delete() } }
+        val novas = imagens + listOfNotNull(video)
+        synchronized(trava) {
+            val referencias = referencias(tipo)
+            // Sem substituir: ficam as do gerador, menos as que vieram de outro plano (as que têm papel).
+            val sair = if (substituir) referencias.toList() else referencias.filter { it.papel != null }
+            sair.forEach(::apagarArquivoDoSlot)
+            referencias.removeAll(sair)
+            val inicio = novas.filter { it.papel == com.chromebrothers.navegador.regras.PapelDaReferencia.QUADRO_INICIAL }
+            referencias.addAll(0, inicio)
+            referencias += novas - inicio.toSet()
+            while (referencias.size > LimitesDeReferenciaDosModelos.TETO) apagarArquivoDoSlot(referencias.removeAt(referencias.lastIndex))
+            return jsonDasReferenciasLocked(tipo)
+        }
     }
 
     private fun iniciarVideos(
@@ -1614,14 +1904,20 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
                 }
                 val quadro = receitas.arquivoDaRef(ref.nomeDoQuadro)?.let { runCatching { it.readBytes() }.getOrNull() }
                     ?: ByteArray(0)
-                Referencia(quadro, ref.nome.ifBlank { video.name }, "video/mp4", video, ref.duracaoMs, apagarAoLimpar = false)
+                Referencia(
+                    quadro, ref.nome.ifBlank { video.name }, "video/mp4", video, ref.duracaoMs, apagarAoLimpar = false,
+                    papel = com.chromebrothers.navegador.regras.PapelDaReferencia.de(ref.papel),
+                )
             } else {
                 val bytes = receitas.arquivoDaRef(ref.nomeDoArquivo)?.let { runCatching { it.readBytes() }.getOrNull() }
                 if (bytes == null || bytes.isEmpty()) {
                     avisos += "Referência não encontrada: ${ref.nome.ifBlank { "imagem" }}."
                     return@mapNotNull null
                 }
-                Referencia(bytes, ref.nome.ifBlank { "referencia.${ref.extensao}" }, mimeDaImagem(bytes))
+                Referencia(
+                    bytes, ref.nome.ifBlank { "referencia.${ref.extensao}" }, mimeDaImagem(bytes),
+                    papel = com.chromebrothers.navegador.regras.PapelDaReferencia.de(ref.papel),
+                )
             }
         }
 
@@ -1787,7 +2083,9 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             receitas.criar(
                 tipo,
                 pedidoJson,
-                refs.map { ReceitasDeGeracaoMcpGuardadasNoAparelho.RefParaGuardar(it.bytes, it.nome, it.mime, it.video, it.duracaoMs) },
+                refs.map {
+                    ReceitasDeGeracaoMcpGuardadasNoAparelho.RefParaGuardar(it.bytes, it.nome, it.mime, it.video, it.duracaoMs, it.papel?.id.orEmpty())
+                },
             )
         }.getOrNull()
 

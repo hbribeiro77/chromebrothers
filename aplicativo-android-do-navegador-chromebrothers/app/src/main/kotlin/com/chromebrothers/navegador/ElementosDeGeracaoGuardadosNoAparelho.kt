@@ -7,10 +7,28 @@ import java.io.File
 
 /**
  * Personagens, cenários, objetos e estilos dos geradores: `files/elementos-de-geracao/elementos.json`
- * e as imagens em `files/elementos-de-geracao/imagens/`.
+ * e as mídias (imagens e vídeos) em `files/elementos-de-geracao/imagens/`.
  */
 class ElementosDeGeracaoGuardadosNoAparelho(filesDir: File) {
-    data class Imagem(val arquivo: String, val nome: String, val mime: String)
+    /** Uma mídia do elemento. Vídeo: [arquivo] é o vídeo e [quadro] um JPEG dele (capa e referência para quem não aceita vídeo). */
+    data class Imagem(
+        val arquivo: String,
+        val nome: String,
+        val mime: String,
+        val quadro: String = "",
+        val duracaoMs: Long = 0L,
+    ) {
+        val ehVideo: Boolean get() = mime.startsWith("video/")
+    }
+
+    /** Mídia para gravar: imagem ([bytes]) ou vídeo ([video], com [bytes] = um quadro em JPEG). */
+    class MidiaParaSalvar(
+        val bytes: ByteArray,
+        val nome: String,
+        val mime: String,
+        val video: File? = null,
+        val duracaoMs: Long = 0L,
+    )
 
     data class Elemento(
         val id: String,
@@ -34,6 +52,10 @@ class ElementosDeGeracaoGuardadosNoAparelho(filesDir: File) {
 
     fun arquivoDa(imagem: Imagem): File = File(pastaDasImagens, imagem.arquivo)
 
+    /** A imagem que representa a mídia: ela mesma, ou o quadro do vídeo. */
+    fun arquivoDoQuadro(imagem: Imagem): File =
+        if (imagem.ehVideo && imagem.quadro.isNotBlank()) File(pastaDasImagens, imagem.quadro) else arquivoDa(imagem)
+
     /**
      * Cria ([id] null) ou substitui um elemento. As imagens antigas que não estão em [imagens] são apagadas.
      * Devolve o elemento ou a mensagem de erro (nome vazio/repetido).
@@ -43,7 +65,7 @@ class ElementosDeGeracaoGuardadosNoAparelho(filesDir: File) {
         tipo: String,
         nome: String,
         descricao: String,
-        imagens: List<Triple<ByteArray, String, String>>,
+        imagens: List<MidiaParaSalvar>,
     ): Result<Elemento> = synchronized(trava) {
         val todos = ler()
         val anterior = id?.let { i -> todos.firstOrNull { it.id == i } }
@@ -51,17 +73,27 @@ class ElementosDeGeracaoGuardadosNoAparelho(filesDir: File) {
         ElementosDeGeracaoNoPrompt.erroDoNome(nome, outros.map { it.token })?.let { return Result.failure(IllegalArgumentException(it)) }
         val novoId = anterior?.id ?: "el-${System.currentTimeMillis().toString(36)}-${(1000..9999).random()}"
         pastaDasImagens.mkdirs()
-        val gravadas = imagens.take(ElementosDeGeracaoNoPrompt.LIMITE_DE_IMAGENS).mapIndexed { n, (bytes, nomeDaImagem, mime) ->
-            val ext = when {
-                mime.contains("png") -> "png"
-                mime.contains("webp") -> "webp"
-                else -> "jpg"
+        val soImagens = imagens.filter { it.video == null }.take(ElementosDeGeracaoNoPrompt.LIMITE_DE_IMAGENS).toSet()
+        val soVideos = imagens.filter { it.video?.isFile == true }.take(ElementosDeGeracaoNoPrompt.LIMITE_DE_VIDEOS).toSet()
+        val gravadas = imagens.filter { it in soImagens || it in soVideos }.mapIndexed { n, m ->
+            val base = "$novoId-${System.nanoTime().toString(36)}-$n"
+            val video = m.video
+            if (video != null) {
+                val ext = video.extension.lowercase().takeIf { it in setOf("mp4", "mov", "webm", "m4v") } ?: "mp4"
+                video.copyTo(File(pastaDasImagens, "$base.$ext"), overwrite = true)
+                File(pastaDasImagens, "$base-quadro.jpg").writeBytes(m.bytes)
+                Imagem("$base.$ext", m.nome, m.mime.takeIf { it.startsWith("video/") } ?: "video/mp4", "$base-quadro.jpg", m.duracaoMs)
+            } else {
+                val ext = when {
+                    m.mime.contains("png") -> "png"
+                    m.mime.contains("webp") -> "webp"
+                    else -> "jpg"
+                }
+                File(pastaDasImagens, "$base.$ext").writeBytes(m.bytes)
+                Imagem("$base.$ext", m.nome, m.mime.ifBlank { "image/jpeg" })
             }
-            val nomeDoArquivo = "$novoId-${System.nanoTime().toString(36)}-$n.$ext"
-            File(pastaDasImagens, nomeDoArquivo).writeBytes(bytes)
-            Imagem(nomeDoArquivo, nomeDaImagem, mime.ifBlank { "image/jpeg" })
         }
-        anterior?.imagens?.forEach { runCatching { arquivoDa(it).delete() } }
+        anterior?.imagens?.forEach { apagar(it) }
         val elemento = Elemento(
             id = novoId,
             tipo = ElementosDeGeracaoNoPrompt.tipoValido(tipo),
@@ -77,9 +109,14 @@ class ElementosDeGeracaoGuardadosNoAparelho(filesDir: File) {
     fun excluir(id: String): Boolean = synchronized(trava) {
         val todos = ler()
         val alvo = todos.firstOrNull { it.id == id } ?: return false
-        alvo.imagens.forEach { runCatching { arquivoDa(it).delete() } }
+        alvo.imagens.forEach { apagar(it) }
         gravar(todos - alvo)
         true
+    }
+
+    private fun apagar(im: Imagem) {
+        runCatching { arquivoDa(im).delete() }
+        if (im.quadro.isNotBlank()) runCatching { File(pastaDasImagens, im.quadro).delete() }
     }
 
     private fun ler(): List<Elemento> {
@@ -95,7 +132,10 @@ class ElementosDeGeracaoGuardadosNoAparelho(filesDir: File) {
                 descricao = o.optString("descricao"),
                 imagens = (0 until imgs.length()).mapNotNull { j ->
                     val im = imgs.optJSONObject(j) ?: return@mapNotNull null
-                    Imagem(im.optString("arquivo"), im.optString("nome"), im.optString("mime", "image/jpeg"))
+                    Imagem(
+                        im.optString("arquivo"), im.optString("nome"), im.optString("mime", "image/jpeg"),
+                        im.optString("quadro"), im.optLong("duracaoMs"),
+                    )
                 }.filter { it.arquivo.isNotBlank() },
                 criadoEm = o.optLong("criadoEm"),
             )
@@ -107,7 +147,11 @@ class ElementosDeGeracaoGuardadosNoAparelho(filesDir: File) {
         val lista = JSONArray()
         elementos.forEach { e ->
             val imgs = JSONArray()
-            e.imagens.forEach { imgs.put(JSONObject().put("arquivo", it.arquivo).put("nome", it.nome).put("mime", it.mime)) }
+            e.imagens.forEach {
+                val o = JSONObject().put("arquivo", it.arquivo).put("nome", it.nome).put("mime", it.mime)
+                if (it.ehVideo) o.put("quadro", it.quadro).put("duracaoMs", it.duracaoMs)
+                imgs.put(o)
+            }
             lista.put(
                 JSONObject().put("id", e.id).put("tipo", e.tipo).put("nome", e.nome)
                     .put("descricao", e.descricao).put("imagens", imgs).put("criadoEm", e.criadoEm),

@@ -56,6 +56,9 @@ class GravacaoDosProjetosDeVideoDoEstudio(private val raiz: File) {
         BitmapFactory.decodeFile(arquivo.absolutePath, BitmapFactory.Options().apply { inSampleSize = amostra })
     }
 
+    /** Imagens de referência dos planos do projeto (apagadas junto com ele). */
+    fun pastaDasReferencias(id: String): File? = pasta(id)?.let { File(it, "refs-dos-planos") }
+
     fun apagar(id: String) = synchronized(trava) {
         pasta(id)?.deleteRecursively()
     }

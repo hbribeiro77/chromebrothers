@@ -525,6 +525,9 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                 ).also { resposta ->
                     CatalogoDaMidiaNoAparelho.iniciar(activity)
                     CatalogoDaMidiaNoAparelho.lembrarDestinoDosCards(resposta, projetoDoPedido(bruto))
+                    // Quadro-chave de um plano do Estúdio: a imagem pronta vai para o plano.
+                    PlanosDoEstudioEmGeracao.iniciar(activity)
+                    PlanosDoEstudioEmGeracao.lembrar(resposta, bruto)
                 }
             } catch (e: Exception) {
                 respostas.erro(e.message ?: "Não foi possível iniciar a geração.")
@@ -658,6 +661,8 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                 ).also { resposta ->
                     CatalogoDaMidiaNoAparelho.iniciar(activity)
                     CatalogoDaMidiaNoAparelho.lembrarDestinoDosCards(resposta, projetoDoPedido(bruto))
+                    PlanosDoEstudioEmGeracao.iniciar(activity)
+                    PlanosDoEstudioEmGeracao.lembrar(resposta, bruto)
                 }
             } catch (e: Exception) {
                 respostas.erro(e.message ?: "Não foi possível iniciar a geração de vídeo.")
@@ -729,6 +734,16 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
         fun receitaParaPreencher(tipo: String?): String =
             servicoDeGeracaoDeImagemViaMcp?.receitaParaPreencher(tipo.orEmpty()) ?: """{"ok":false}"""
 
+        /** Rascunho do formulário do gerador (prompt e escolhas): guardado a cada mudança, volta ao reabrir o app. */
+        @JavascriptInterface
+        fun guardarFormularioDoGerador(tipo: String?, json: String?) {
+            servicoDeGeracaoDeImagemViaMcp?.guardarFormulario(tipo.orEmpty().trim().lowercase(), json.orEmpty())
+        }
+
+        @JavascriptInterface
+        fun formularioDoGerador(tipo: String?): String =
+            servicoDeGeracaoDeImagemViaMcp?.formularioGuardado(tipo.orEmpty().trim().lowercase()) ?: "{}"
+
         @JavascriptInterface
         fun repetirCardDeImagemMcp(id: String?): String {
             val respostas = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
@@ -738,7 +753,7 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                     id.orEmpty().trim(),
                     aoCard = { json -> entregarGeracaoMcpAoHtml(json) },
                     aoTerminarCard = { activity.runOnUiThread { aoTerminarGeracaoDeImagemViaMcp?.invoke() } },
-                ).also { resposta -> CatalogoDaMidiaNoAparelho.herdarDestino(resposta) }
+                ).also { resposta -> CatalogoDaMidiaNoAparelho.herdarDestino(resposta); PlanosDoEstudioEmGeracao.herdar(resposta) }
             } catch (e: Exception) {
                 respostas.erro(e.message ?: "Não foi possível tentar de novo.")
             }
@@ -753,7 +768,7 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
                     id.orEmpty().trim(),
                     aoCard = { json -> entregarGeracaoMcpAoHtml(json) },
                     aoTerminarCard = { activity.runOnUiThread { aoTerminarGeracaoDeImagemViaMcp?.invoke() } },
-                ).also { resposta -> CatalogoDaMidiaNoAparelho.herdarDestino(resposta) }
+                ).also { resposta -> CatalogoDaMidiaNoAparelho.herdarDestino(resposta); PlanosDoEstudioEmGeracao.herdar(resposta) }
             } catch (e: Exception) {
                 respostas.erro(e.message ?: "Não foi possível tentar de novo.")
             }
@@ -1301,6 +1316,8 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
     private fun entregarGeracaoMcpAoHtml(json: String) {
         // Card pronto: aplica o projeto escolhido no pedido (mesmo com o gerador fechado).
         runCatching { CatalogoDaMidiaNoAparelho.aoAtualizarCard(json) }
+        // Card de um plano do Estúdio: o vídeo pronto entra no lugar do plano.
+        runCatching { PlanosDoEstudioEmGeracao.aoAtualizarCard(activity, json) }
         executarNaPaginaDaColecao("window.__chromebrothersGeracaoMcp && window.__chromebrothersGeracaoMcp(" +
             org.json.JSONObject.quote(json) + ")")
     }
@@ -1433,6 +1450,14 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
         executarNaPaginaDaColecao("window.__chromebrothersElementosMudaram && window.__chromebrothersElementosMudaram()")
     }
 
+    /** Onde mídia solta nesta janela vira referência: "imagem"/"video" (gerador MCP), "elemento" ou "". */
+    fun tipoDeDestinoDeReferencia(): String =
+        if (idOrigemDaBiblioteca == com.chromebrothers.navegador.regras.HtmlDoComponenteDeElementosDeGeracaoNaColecao.ID) {
+            com.chromebrothers.navegador.regras.ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO
+        } else {
+            tipoDoGeradorMcpAtual()
+        }
+
     private fun tipoDoGeradorMcpAtual(): String =
         com.chromebrothers.navegador.regras.DestinoDoArrasteDaBibliotecaParaReferenciaMcp
             .tipoDoComponentePeloId(idOrigemDaBiblioteca)
@@ -1442,7 +1467,7 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
      * e apenas com o gerador MCP aberto; qualquer outro caso devolve false e o WebView segue o fluxo normal.
      */
     private val ouvinteDeArrasteDaBibliotecaParaReferenciaMcp = View.OnDragListener { _, evento ->
-        val tipo = tipoDoGeradorMcpAtual()
+        val tipo = tipoDeDestinoDeReferencia()
         val soltar = aoSoltarItemDaBibliotecaParaReferenciaMcp
         if (encerrada || tipo.isEmpty() || soltar == null) return@OnDragListener false
         val descricao = evento.clipDescription
@@ -2202,10 +2227,8 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
      */
     fun liberarPaginaSobArrasteDoComponente() {
         if (encerrada || forma != Forma.ABERTA || ignorarHitTestDuranteArrasteParaPagina) return
-        val id = idOrigemDaBiblioteca.orEmpty()
-        val tipoMcp = com.chromebrothers.navegador.regras.DestinoDoArrasteDaBibliotecaParaReferenciaMcp
-            .tipoDoComponentePeloId(id)
-        if (tipoMcp.isNotEmpty()) return
+        // Geradores e a tela de elementos ficam: recebem a mídia solta como referência.
+        if (tipoDeDestinoDeReferencia().isNotEmpty()) return
         ignorarHitTestDuranteArrasteParaPagina = true
     }
 

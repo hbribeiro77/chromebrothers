@@ -26,6 +26,7 @@ data class ClipeDoProjetoDeVideo(
     /** [TrilhaDeVideo.id]; "" = a de baixo (ver [TrilhasDeVideoDoEstudio.organizar]). */
     val trilha: String = "",
 ) {
+
     val duracaoDoTrechoMs get() = (fimMs - inicioMs).coerceAtLeast(0L)
 
     /** Quanto o clipe ocupa no vídeo final (a velocidade encurta ou alonga). */
@@ -52,6 +53,16 @@ data class ProjetoDeVideoDoEstudio(
     val grupos: List<GrupoDeTrilhas> = emptyList(),
     /** Trilhas de vídeo, de cima para baixo: a de cima cobre as de baixo (ver [TrilhasDeVideoDoEstudio]). */
     val trilhasDeVideo: List<TrilhaDeVideo> = emptyList(),
+    /** Trilha de planos (o roteiro): fica acima das de vídeo, ver [EdicaoDosPlanosDoProjetoDeVideo]. */
+    val planos: List<PlanoDoProjetoDeVideo> = emptyList(),
+    /** A trilha de planos aparece na prévia (cartão onde ainda não há vídeo)? */
+    val planosVisiveis: Boolean = true,
+    /** Roteiro do gerador de história (null: nunca usado neste projeto). */
+    val roteiro: RoteiroDoProjetoDeVideo? = null,
+    /** Idioma do filme ("pt" ou "en"): falas, narração e tudo o que o app escreve no prompt dos geradores. */
+    val idioma: String = "pt",
+    /** Pedir aos geradores de vídeo que não ponham música de fundo (só som ambiente, efeitos e falas). */
+    val semMusica: Boolean = true,
 )
 
 /**
@@ -84,8 +95,12 @@ object EdicaoDoProjetoDeVideoDoEstudio {
 
     data class Posicao(val indice: Int, val msNaLinhaDoClipe: Long, val msNaFonte: Long)
 
-    /** O vídeo final vai até o fim do clipe que acaba por último, em qualquer trilha. */
-    fun duracaoTotalMs(p: ProjetoDeVideoDoEstudio): Long = p.clipes.maxOfOrNull { it.fimNaLinhaMs } ?: 0L
+    /**
+     * O vídeo final vai até o fim do clipe que acaba por último, em qualquer trilha (ou do último plano,
+     * se algum passa do fim: na prévia ele aparece como cartão; a exportação não leva planos).
+     */
+    fun duracaoTotalMs(p: ProjetoDeVideoDoEstudio): Long =
+        maxOf(p.clipes.maxOfOrNull { it.fimNaLinhaMs } ?: 0L, p.planos.maxOfOrNull { it.fimMs } ?: 0L)
 
     /** Onde o clipe [indice] começa na linha do tempo. */
     fun inicioNaLinhaMs(p: ProjetoDeVideoDoEstudio, indice: Int): Long = p.clipes.getOrNull(indice)?.posicaoMs ?: 0L
@@ -350,6 +365,36 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         p.trilhasDeVideo.forEach { t ->
             appendLine(listOf("trilhav", t.id, t.nome, t.visivel, t.mudo, t.volume).joinToString("\t") { cod(it.toString()) })
         }
+        if (!p.planosVisiveis) appendLine("planos\tfalse")
+        appendLine(listOf("filme", p.idioma, p.semMusica).joinToString("\t") { cod(it.toString()) })
+        p.roteiro?.let { r ->
+            appendLine(
+                listOf("roteiro", r.ideia, r.duracaoAlvoS, r.estilo, r.idioma, r.elementos.joinToString(","), r.historia)
+                    .joinToString("\t") { cod(it.toString()) },
+            )
+            r.elenco.forEach { e ->
+                appendLine(listOf("elenco", e.nome, e.tipo, e.descricao, e.token).joinToString("\t") { cod(it.toString()) })
+            }
+        }
+        p.planos.forEach { pl ->
+            appendLine(
+                listOf(
+                    "plano", pl.id, pl.descricao, pl.posicaoMs, pl.duracaoMs, pl.idDoVideo,
+                    pl.ligacao?.id.orEmpty(), pl.enquadramento?.id.orEmpty(),
+                ).joinToString("\t") { cod(it.toString()) },
+            )
+            pl.takes.forEach { t ->
+                appendLine(
+                    listOf(
+                        "take", pl.id, t.id, t.uri, t.titulo, t.duracaoMs, t.largura, t.altura, t.criadoEmMs,
+                        t.origem, t.modelo, t.prompt, t.idDaReceita, t.visto, t.inicioMs,
+                    ).joinToString("\t") { cod(it.toString()) },
+                )
+            }
+            pl.referencias.forEach { r ->
+                appendLine(listOf("refplano", pl.id, r.id, r.papel.id, r.token, r.arquivo, r.nome).joinToString("\t") { cod(it.toString()) })
+            }
+        }
     }
 
     fun desserializar(texto: String): ProjetoDeVideoDoEstudio? {
@@ -361,6 +406,12 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         val trilhas = mutableListOf<TrilhaDeAudio>()
         val grupos = mutableListOf<GrupoDeTrilhas>()
         val trilhasDeVideo = mutableListOf<TrilhaDeVideo>()
+        val planos = mutableListOf<PlanoDoProjetoDeVideo>()
+        var planosVisiveis = true
+        var roteiro: RoteiroDoProjetoDeVideo? = null
+        var idioma: String? = null
+        var semMusica = true
+        val elenco = mutableListOf<ItemDoElenco>()
         // Projeto de antes das trilhas de vídeo iguais: clipes em sequência na "principal", com o estado
         // dela numa linha "video"; e (por pouco tempo) clipes por cima em linhas "cobertura".
         var principalAntiga: TrilhaDeVideo? = null
@@ -391,6 +442,18 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                         )
                     }.getOrNull() ?: return@forEach
                     val posicao = campos.getOrNull(12)?.toLongOrNull()
+                    // Versão de testes em que o plano era um clipe (sem arquivo) e a descrição ia no campo 14.
+                    val descricaoAntiga = campos.getOrNull(14).orEmpty()
+                    if (posicao != null && (clipe.uri.isBlank() || descricaoAntiga.isNotBlank())) {
+                        planos += PlanoDoProjetoDeVideo(
+                            id = "p-" + clipe.id,
+                            descricao = descricaoAntiga,
+                            posicaoMs = posicao,
+                            duracaoMs = clipe.duracaoNaLinhaMs,
+                            idDoVideo = if (clipe.uri.isBlank()) "" else clipe.id,
+                        )
+                        if (clipe.uri.isBlank()) return@forEach
+                    }
                     clipes += if (posicao != null) {
                         clipe.copy(posicaoMs = posicao, trilha = campos.getOrNull(13).orEmpty())
                     } else {
@@ -451,6 +514,55 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                     )
                 }
                 "trilhadevideo" -> runCatching { trilhasDeCimaAntigas += TrilhaDeVideo(campos[1], campos[2], campos[3].toBoolean()) }
+                "roteiro" -> runCatching {
+                    roteiro = RoteiroDoProjetoDeVideo(
+                        ideia = campos[1],
+                        duracaoAlvoS = campos[2].toInt(),
+                        estilo = campos[3],
+                        idioma = campos[4],
+                        elementos = campos[5].split(',').filter { it.isNotBlank() },
+                        historia = campos[6],
+                    )
+                }
+                "planos" -> planosVisiveis = campos.getOrNull(1)?.toBooleanStrictOrNull() ?: true
+                "elenco" -> runCatching { elenco += ItemDoElenco(campos[1], campos[2], campos[3], campos.getOrNull(4).orEmpty()) }
+                "filme" -> {
+                    idioma = campos.getOrNull(1)?.takeIf { it == "pt" || it == "en" }
+                    semMusica = campos.getOrNull(2)?.toBooleanStrictOrNull() ?: true
+                }
+                "plano" -> runCatching {
+                    planos += PlanoDoProjetoDeVideo(
+                        campos[1], campos[2], campos[3].toLong(), campos[4].toLong(), campos.getOrNull(5).orEmpty(),
+                        ligacao = campos.getOrNull(6)?.let { LigacaoComOAnterior.de(it) },
+                        enquadramento = campos.getOrNull(7)?.let { EnquadramentoDoPlano.de(it) },
+                    )
+                }
+                "take" -> runCatching {
+                    val t = TakeDoPlano(
+                        id = campos[2],
+                        uri = campos[3],
+                        titulo = campos[4],
+                        duracaoMs = campos[5].toLong(),
+                        largura = campos[6].toInt(),
+                        altura = campos[7].toInt(),
+                        criadoEmMs = campos[8].toLong(),
+                        origem = campos[9],
+                        modelo = campos[10],
+                        prompt = campos[11],
+                        idDaReceita = campos[12],
+                        visto = campos[13].toBoolean(),
+                        inicioMs = campos.getOrNull(14)?.toLongOrNull() ?: 0L,
+                    )
+                    val k = planos.indexOfLast { it.id == campos[1] }
+                    if (k >= 0) planos[k] = planos[k].copy(takes = planos[k].takes + t)
+                }
+                "refplano" -> runCatching {
+                    val papel = PapelDaReferencia.de(campos[3]) ?: return@runCatching
+                    val r = ReferenciaDoPlano(campos[2], papel, campos[4], campos[5], campos.getOrNull(6).orEmpty())
+                    if (!r.ehElemento && r.arquivo.isBlank()) return@runCatching
+                    val k = planos.indexOfLast { it.id == campos[1] }
+                    if (k >= 0) planos[k] = planos[k].copy(referencias = planos[k].referencias + r)
+                }
             }
         }
         if (trilhasDeVideo.isEmpty() && (clipes.isNotEmpty() || principalAntiga != null || trilhasDeCimaAntigas.isNotEmpty())) {
@@ -459,7 +571,15 @@ object EdicaoDoProjetoDeVideoDoEstudio {
             trilhasDeVideo += trilhasDeCimaAntigas
             trilhasDeVideo += baixo.copy(nome = TrilhasDeVideoDoEstudio.nomeLivre(trilhasDeCimaAntigas, preferido = 1))
         }
-        val p = TrilhasDeVideoDoEstudio.organizar(ProjetoDeVideoDoEstudio(clipes, proporcao, audios, trilhas, grupos, trilhasDeVideo))
+        val p = TrilhasDeVideoDoEstudio.organizar(
+            ProjetoDeVideoDoEstudio(
+                clipes, proporcao, audios, trilhas, grupos, trilhasDeVideo, planos, planosVisiveis,
+                roteiro?.let { if (elenco.isEmpty()) it else it.copy(elenco = elenco) },
+                // Projetos de antes: o idioma era só do roteiro.
+                idioma = idioma ?: roteiro?.idioma?.takeIf { it == "en" } ?: "pt",
+                semMusica = semMusica,
+            ),
+        )
         val antigo = trilhas.isEmpty() && audios.isNotEmpty() && audios.all { it.trilha.isEmpty() } &&
             linhas.any { it.startsWith("audio\t") && it.split('\t').getOrNull(11)?.toIntOrNull() != null }
         return if (antigo) TrilhasDoProjetoDeVideoDoEstudio.migrarDasFaixasAntigas(p, dicasAntigas) else p

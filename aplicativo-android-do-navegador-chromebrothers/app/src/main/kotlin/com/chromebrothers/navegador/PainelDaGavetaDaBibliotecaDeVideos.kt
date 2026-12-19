@@ -339,6 +339,9 @@ class PainelDaGavetaDaBibliotecaDeVideos(
                 mostrarPainelPorTrasDoEditorMaximizado()
             },
             aoArrastarQuadro = { arquivo, miniatura, x, y -> aoArrastarQuadroDoEditorDeVideo?.invoke(arquivo, miniatura, x, y) },
+            aoGerarPlano = { pedido -> aoGerarPlanoDoEstudio?.invoke(pedido) },
+            aoPreverPlano = { pedido -> aoPreverPlanoDoEstudio?.invoke(pedido) },
+            aoGerarImagemLivre = { prompt -> aoGerarImagemLivreDoEstudio?.invoke(prompt) },
         )
         suporte.addView(
             video.vista,
@@ -2683,6 +2686,13 @@ class PainelDaGavetaDaBibliotecaDeVideos(
 
     /** A Activity cria o fantasma do quadro arrastado da prévia do editor de vídeo. */
     var aoArrastarQuadroDoEditorDeVideo: ((File, android.graphics.Bitmap?, Float, Float) -> Unit)? = null
+
+    /** "Gerar" num plano do editor de vídeo: abre o gerador preenchido para aquele plano. */
+    var aoGerarPlanoDoEstudio: ((EditorDeVideoDoEstudio.PedidoDoPlano) -> Unit)? = null
+    /** Ficha do plano: o que o gerador receberia (fora da thread principal). */
+    var aoPreverPlanoDoEstudio: ((EditorDeVideoDoEstudio.PedidoDoPlano) -> ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers.PreviaDaGeracao?)? = null
+    /** Roteiro (elenco): abrir o gerador de imagem só com um prompt. */
+    var aoGerarImagemLivreDoEstudio: ((String) -> Unit)? = null
 
     /** Quadro arrastado solto sobre a prévia (ou parado): o menu do quadro. */
     fun mostrarMenuDoQuadroArrastadoNoEditorDeVideo(arquivo: File, xNaTela: Float, yNaTela: Float) {

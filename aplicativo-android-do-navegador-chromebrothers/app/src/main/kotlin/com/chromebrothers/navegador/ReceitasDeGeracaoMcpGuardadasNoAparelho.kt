@@ -22,6 +22,7 @@ class ReceitasDeGeracaoMcpGuardadasNoAparelho(context: Context) {
         val mime: String,
         val video: File? = null,
         val duracaoMs: Long = 0L,
+        val papel: String = "",
     )
 
     private val pastaDasReceitas = File(context.filesDir, PASTA_DAS_RECEITAS)
@@ -83,6 +84,7 @@ class ReceitasDeGeracaoMcpGuardadasNoAparelho(context: Context) {
                 extensao = ext,
                 duracaoMs = ref.duracaoMs,
                 hashDoQuadro = hashDoQuadro,
+                papel = ref.papel,
             )
         } else {
             if (ref.bytes.isEmpty()) return null
@@ -92,6 +94,7 @@ class ReceitasDeGeracaoMcpGuardadasNoAparelho(context: Context) {
                 nome = ref.nome,
                 hash = guardarBytes(ref.bytes, ext),
                 extensao = ext,
+                papel = ref.papel,
             )
         }
     }.getOrNull()

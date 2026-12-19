@@ -34,6 +34,7 @@ button:disabled { opacity: 0.5; }
 .ref { position: relative; width: 64px; }
 .ref img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; border: 1px solid #c9ced6; display: block; background: #fff; }
 .ref button { position: absolute; top: 1px; right: 1px; min-height: 22px; padding: 0 6px; font-size: 12px; line-height: 1; }
+.ref .selo-papel { position: absolute; left: 2px; right: 2px; bottom: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; background: rgba(232, 176, 74, 0.94); color: #121418; font-size: 9px; font-weight: 700; padding: 1px 2px; border-radius: 6px; pointer-events: none; }
 .ref .selo-video { position: absolute; left: 3px; bottom: 3px; background: rgba(0, 0, 0, 0.72); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 8px; pointer-events: none; }
 .ref.video img { border-color: #2F6FED; }
 .ref.em-exibicao img { outline: 2px solid #f5c518; outline-offset: 1px; }
@@ -43,6 +44,10 @@ button:disabled { opacity: 0.5; }
 #dicaVideo.alerta { color: #b00020; }
 #status { min-height: 18px; font-size: 13px; color: #4a4f57; }
 #status.erro { color: #b00020; }
+.plano-do-estudio { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: #fff4d6; border: 1px solid #e8c766; font-size: 13px; color: #4a3b00; }
+.plano-do-estudio[hidden] { display: none; }
+.plano-do-estudio span { flex: 1; }
+.plano-do-estudio button { min-height: 28px; padding: 2px 8px; }
 #grade { display: flex; flex-direction: column; gap: 8px; }
 .item-video { display: flex; flex-direction: column; gap: 6px; }
 .item-video .poster-do-video { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; border: 1px solid #c9ced6; background: #111; display: block; }
@@ -79,6 +84,7 @@ ${TrechoDosElementosNosGeradores.CSS}</style>
 <body>
 <main>
 <h1>Geração MCP — vídeo</h1>
+<div id="planoDoEstudio" class="plano-do-estudio" hidden><span id="textoDoPlano"></span><button type="button" id="btnSoltarPlano" title="Gerar sem mandar para o plano">✕</button></div>
 <div class="bloco-ref">
 <div class="titulo titulo-com-acao">MCPs <button type="button" id="btnAtualizarModelos" title="Buscar de novo a lista de modelos dos MCPs marcados">↻ Atualizar modelos</button></div>
 <div id="mcps"></div>
@@ -368,6 +374,12 @@ function pintarRefs(r) {
       selo.className = "selo-video";
       selo.textContent = "▶ " + (it.duracao || "");
       wrap.appendChild(selo);
+    }
+    if (it.papel) {
+      var papel = document.createElement("span");
+      papel.className = "selo-papel";
+      papel.textContent = it.papel;
+      wrap.appendChild(papel);
     }
     if (itens.length > 1) {
       var ordem = document.createElement("span");
@@ -846,8 +858,21 @@ function mostrarAvisoDaReceita(avisos) {
     elStatus.appendChild(desfazer);
   }
 }
+/** Plano do Estúdio que este pedido vai preencher ({projeto, plano, titulo}); null = pedido comum. */
+var planoDoEstudio = null;
+function mostrarPlanoDoEstudio() {
+  var caixa = document.getElementById("planoDoEstudio");
+  if (!caixa) return;
+  caixa.hidden = !planoDoEstudio;
+  if (typeof guardarFormulario === "function") guardarFormulario();
+  document.getElementById("textoDoPlano").textContent = planoDoEstudio
+    ? "🎬 O vídeo vai para o plano “" + (planoDoEstudio.titulo || "sem descrição") + "” do Estúdio."
+    : "";
+}
 function preencherComReceita(r) {
   if (!r || !r.ok) { if (r && r.erro) mostrar(r.erro, true); return; }
+  planoDoEstudio = r.planoDoEstudio || null;
+  mostrarPlanoDoEstudio();
   var p = r.pedido || {};
   var avisos = (r.avisos || []).slice();
   textoAntesDaReceita = ta.value;
@@ -879,10 +904,25 @@ function preencherComReceita(r) {
 }
 function usarDeNovo(c) {
   // Com receita: ela inteira. Card antigo: prompt, MCP e modelo guardados no próprio card.
-  preencherComReceita(ponte(function () {
+  var r = ponte(function () {
     if (chromebrothers.usarCardDeNovo) return chromebrothers.usarCardDeNovo(TIPO_DO_GERADOR, c.id);
     return chromebrothers.usarReceitaDeNovo(c.idDaReceita || "");
-  }));
+  });
+  // O status fica no topo, longe do card: o resultado (ou o erro) também aparece num aviso flutuante.
+  if (!r || !r.ok) {
+    var msg = (r && r.erro) || "Não consegui usar de novo este pedido.";
+    mostrar(msg, true);
+    avisoFlutuante(msg, true);
+    return;
+  }
+  try {
+    preencherComReceita(r);
+  } catch (e) {
+    avisoFlutuante("Falha ao preencher o formulário: " + (e && e.message ? e.message : e), true);
+    return;
+  }
+  avisoFlutuante("Pedido #" + c.numero + " carregado no formulário. Revise e toque em Gerar.");
+  destacarFormulario();
 }
 function tentarDeNovo(c) {
   var r = ponte(function () { return chromebrothers.repetirCardDeVideoMcp(c.id); });
@@ -928,16 +968,23 @@ function gerar() {
     temReferencia: qtdRefs > 0,
     proporcao: selProp.value || "16:9",
     resolucao: selRes.value || "480p",
-    duracao: parseInt(selDur.value, 10) || 5
+    duracao: parseInt(selDur.value, 10) || 5,
+    estudio: planoDoEstudio || undefined
   });
   var r = ponte(function () { return chromebrothers.gerarVideosMcp(pedido); });
   if (!r.ok) { mostrar(r.erro || "Não foi possível gerar.", true); return; }
   var novos = r.cards || [];
   novos.forEach(pintarCard);
-  mostrar(novos.length === 1 ? "1 vídeo pedido." : (novos.length + " vídeos pedidos."));
+  var paraOPlano = !!planoDoEstudio;
+  // O plano já tem seus pedidos: o próximo Gerar volta a ser um pedido comum.
+  planoDoEstudio = null;
+  mostrarPlanoDoEstudio();
+  mostrar((novos.length === 1 ? "1 vídeo pedido." : (novos.length + " vídeos pedidos.")) +
+    (paraOPlano ? " Quando ficar pronto, entra no plano do Estúdio." : ""));
 }
 ${TrechoDosElementosNosGeradores.JS}
 ${TrechoDosModelosRecentesNosGeradores.JS}
+${TrechoDoRascunhoNosGeradores.JS}
 pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });
@@ -945,6 +992,7 @@ document.getElementById("btnLimpar").addEventListener("click", limpar);
 document.getElementById("btnAtualizarModelos").addEventListener("click", atualizarModelos);
 selModelo.addEventListener("change", informarModelo);
 btn.addEventListener("click", gerar);
+document.getElementById("btnSoltarPlano").addEventListener("click", function () { planoDoEstudio = null; mostrarPlanoDoEstudio(); });
 setInterval(atualizarTemposDosCards, 30000);
 /** Mostra as referências que o app guarda para este gerador (nada fica escondido entre aberturas). */
 function sincronizarRefs() {
@@ -955,6 +1003,8 @@ function sincronizarRefs() {
 document.addEventListener("DOMContentLoaded", function () {
   carregarProjetos();
   carregarMcps();
+  // O que estava no formulário volta (prompt, MCPs, modelo…); uma receita pendente passa por cima.
+  restaurarFormulario();
   sincronizarRefs();
   restaurarCards();
   buscarReceitaPendente();

@@ -81,6 +81,12 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
 
         /** Soltou o clipe arrastado em [posicaoMs] na trilha [trilha] (null: uma nova no topo). */
         fun aoMoverClipe(indice: Int, posicaoMs: Long, trilha: String?) = Unit
+        /** Plano tocado na trilha de planos (null: desselecionou). */
+        fun aoSelecionarPlano(id: String?) = Unit
+        /** Corpo do plano arrastado e solto em [posicaoMs] (o vídeo dele, se tiver, vai junto). */
+        fun aoMoverPlano(id: String, posicaoMs: Long) = Unit
+        /** Alça do plano sem vídeo solta: começo e/ou fim novos. */
+        fun aoApararPlano(id: String, inicioMs: Long?, fimMs: Long?) = Unit
     }
 
     sealed class AlvoDoCabecalho {
@@ -90,6 +96,8 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         object Coluna : AlvoDoCabecalho()
         data class Trilha(val id: String) : AlvoDoCabecalho()
         data class Grupo(val id: String) : AlvoDoCabecalho()
+        /** A trilha de planos. */
+        object Planos : AlvoDoCabecalho()
     }
 
     enum class AcaoDoCabecalho { VISIVEL, MUDO, VOLUME, EXPANDIR, NOME, NOVA }
@@ -100,6 +108,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             field = valor
             if (selecionado != null && selecionado!! !in valor.clipes.indices) selecionado = null
             if (audioSelecionado != null && audioSelecionado!! !in valor.audios.indices) audioSelecionado = null
+            if (planoSelecionado != null && valor.planos.none { it.id == planoSelecionado }) planoSelecionado = null
             linhasDeAudio = TrilhasDoProjetoDeVideoDoEstudio.linhas(valor)
             faixasDosAudios = TrilhasDoProjetoDeVideoDoEstudio.linhaDosBlocos(valor)
             organizado = TrilhasDeVideoDoEstudio.organizar(TrilhasDoProjetoDeVideoDoEstudio.organizar(valor))
@@ -117,6 +126,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
     var selecionado: Int? = null
         set(valor) {
             field = valor
+            if (valor != null) planoSelecionado = null
             invalidate()
         }
 
@@ -124,6 +134,18 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
     var audioSelecionado: Int? = null
         set(valor) {
             field = valor
+            if (valor != null) planoSelecionado = null
+            invalidate()
+        }
+
+    /** Plano selecionado na trilha de planos (exclusivo com clipe e bloco de áudio). */
+    var planoSelecionado: String? = null
+        set(valor) {
+            field = valor
+            if (valor != null) {
+                selecionado = null
+                audioSelecionado = null
+            }
             invalidate()
         }
 
@@ -158,6 +180,14 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         }
     var marcados = com.chromebrothers.navegador.regras.SelecaoDoEstudio()
         set(valor) {
+            field = valor
+            invalidate()
+        }
+
+    /** Planos com pedido no gerador em andamento (ids de clipe): mostram "gerando…". */
+    var planosGerando: Set<String> = emptySet()
+        set(valor) {
+            if (field == valor) return
             field = valor
             invalidate()
         }
@@ -254,7 +284,12 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
     private val raio = 8f * d
     /** Trilhas de vídeo: entre a régua e as de áudio (a de cima primeiro). */
     private val passoDoVideo get() = alturaDoClipe + espacoEntreFaixas
-    private fun topoDaLinhaDeVideo(k: Int) = alturaDaRegua + 6f * d + k * passoDoVideo
+    /** Trilha de planos: logo abaixo da régua, acima das de vídeo. */
+    private val topoDosPlanos get() = alturaDaRegua + 6f * d
+    private val alturaDosPlanos = 34f * d
+    private val vaoDosPlanos = 10f * d
+    private fun topoDaLinhaDeVideo(k: Int) = topoDosPlanos + alturaDosPlanos + vaoDosPlanos + k * passoDoVideo
+    private fun naTrilhaDePlanos(y: Float) = y >= topoDosPlanos - espacoEntreFaixas && y < topoDosPlanos + alturaDosPlanos + vaoDosPlanos / 2
     private val alturaDoAudio = 30f * d
     private val espacoEntreFaixas = 4f * d
     /** Espaço maior entre o bloco das trilhas de vídeo e o das de áudio (com uma linha no meio). */
@@ -309,6 +344,35 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         isFakeBoldText = true
     }
     private val tintaDoFundoDoSelo = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#B0000000") }
+    private val tintaDoPlano by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1F2530") } }
+    private val tintaDoPlanoComVideo by lazy { Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#3A3320") } }
+    private val tintaDaBordaDoPlano by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * d
+            color = Color.parseColor("#8AB4F8")
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f * d, 4f * d), 0f)
+        }
+    }
+    private val tintaDoTextoDoPlano by lazy {
+        android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#DCE3EE")
+            textSize = 12f * d
+        }
+    }
+    private val tintaDoFundoDoSeloNovo = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#8AB4F8") }
+    private val tintaDoSeloNovo = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#121418")
+        textSize = 11f * d
+        isFakeBoldText = true
+    }
+    private val tintaDoGerando by lazy {
+        android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F5C518")
+            textSize = 11f * d
+            isFakeBoldText = true
+        }
+    }
     private val tintaDaImagem = Paint(Paint.FILTER_BITMAP_FLAG)
     private val retangulo = RectF()
     private val recorte = Path()
@@ -401,6 +465,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         canvas.save()
         canvas.clipRect(larguraDoCabecalho, 0f, width.toFloat(), height.toFloat())
         desenharRegua(canvas)
+        desenharPlanos(canvas)
         desenharVideo(canvas)
         desenharFaixasDeAudio(canvas)
         val meio = centro
@@ -456,6 +521,14 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         tintaDoMais.textSize = 16f * d
         canvas.drawText("＋", c - 26f * d, alturaDaRegua - 2f * d, tintaDoMais)
         zonas += Zona(RectF(c - 44f * d, 0f, c, alturaDaRegua + 6f * d), AlvoDoCabecalho.Coluna, AcaoDoCabecalho.NOVA)
+        // Trilha de planos: nome e olho (cartão na prévia onde ainda não há vídeo).
+        run {
+            val base = topoDosPlanos + alturaDosPlanos / 2f + 5f * d
+            tintaDoNomeDaTrilha.alpha = if (projeto.planosVisiveis) 255 else 110
+            canvas.drawText("🎬 Planos", 10f * d, base, tintaDoNomeDaTrilha)
+            tintaDoNomeDaTrilha.alpha = 255
+            controle(canvas, if (projeto.planosVisiveis) "👁" else "🚫", c - 34f * d, base, AlvoDoCabecalho.Planos, AcaoDoCabecalho.VISIVEL)
+        }
         // Trilhas de vídeo (a de cima cobre as de baixo): nome em cima; olho, som e volume embaixo.
         trilhasDeVideo.forEachIndexed { k, t ->
             val topo = topoDaLinhaDeVideo(k)
@@ -528,6 +601,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
     }
     private val tintaDaMarcaDeVideo = Paint().apply { color = Color.parseColor("#8AB4F8") }
     private val tintaDaMarcaDeAudio = Paint().apply { color = Color.parseColor("#5FD3A2") }
+    private val tintaDaMarcaDosPlanos = Paint().apply { color = Color.parseColor("#E8C766") }
 
     /**
      * Uma faixa de fundo por trilha (tons alternados e linha fina entre elas), de [esquerda] a [direita].
@@ -547,6 +621,9 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             canvas.drawLine(esquerda, baixo, direita, baixo, tintaDaLinhaEntreFaixas)
             if (naColuna) canvas.drawRect(esquerda, cima + 1f * d, esquerda + 3f * d, baixo - 1f * d, marca)
         }
+        faixa(topoDosPlanos, alturaDosPlanos, false, tintaDaMarcaDosPlanos)
+        val divisaDosPlanos = topoDosPlanos + alturaDosPlanos + vaoDosPlanos / 2
+        canvas.drawLine(esquerda, divisaDosPlanos, direita, divisaDosPlanos, tintaDaDivisaVideoAudio)
         for (k in 0 until maxOf(1, trilhasDeVideo.size)) faixa(topoDaLinhaDeVideo(k), alturaDoClipe, k % 2 == 0, tintaDaMarcaDeVideo)
         for (r in 0 until maxOf(1, linhasDeAudio.size)) faixa(topoDaFaixa(r), alturaDoAudio, r % 2 == 0, tintaDaMarcaDeAudio)
         val divisa = topoDoAudio - vaoEntreVideoEAudio / 2
@@ -671,6 +748,168 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             canvas.drawText("$marca ${a.titulo.replace(ESPACOS, " ")}$volume", maxOf(retangulo.left, 0f) + 6f * d, topo + 13f * d, tintaDoTextoDoAudio)
             canvas.restore()
         }
+    }
+
+    // ---- trilha de planos ----
+
+    /** Plano sendo arrastado ou aparado: (id, começo, duração) provisórios até soltar. */
+    private var ajusteDoPlano: Triple<String, Long, Long>? = null
+
+    private fun caixaDoPlano(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo): RectF {
+        val (inicio, duracao) = ajusteDoPlano?.takeIf { it.first == pl.id }?.let { it.second to it.third } ?: (pl.posicaoMs to pl.duracaoMs)
+        return RectF(xDe(inicio) + 1f * d, topoDosPlanos, xDe(inicio + duracao) - 1f * d, topoDosPlanos + alturaDosPlanos)
+    }
+
+    private fun desenharPlanos(canvas: Canvas) {
+        if (projeto.planos.isEmpty()) {
+            canvas.drawText(context.getString(R.string.estudio_trilha_de_planos_vazia), larguraDoCabecalho + 14f * d, topoDosPlanos + alturaDosPlanos / 2f + 4f * d, tintaDaDicaDoAudio)
+        }
+        projeto.planos.forEach { pl ->
+            val caixa = caixaDoPlano(pl)
+            if (caixa.right < larguraDoCabecalho || caixa.left > width) return@forEach
+            if (pl.temVideo) {
+                canvas.drawRoundRect(caixa, raio, raio, tintaDoPlanoComVideo)
+            } else {
+                canvas.drawRoundRect(caixa, raio, raio, tintaDoPlano)
+                val meia = tintaDaBordaDoPlano.strokeWidth / 2f
+                canvas.drawRoundRect(caixa.left + meia, caixa.top + meia, caixa.right - meia, caixa.bottom - meia, raio, raio, tintaDaBordaDoPlano)
+            }
+            if (caixa.width() < 20f * d) return@forEach
+            canvas.save()
+            canvas.clipRect(caixa)
+            val x = maxOf(caixa.left, larguraDoCabecalho) + 6f * d
+            val prefixo = when {
+                pl.id in planosGerando -> "⏳ "
+                pl.temVideo -> "✓ "
+                else -> ""
+            }
+            val ligacao = com.chromebrothers.navegador.regras.LigacaoEntreOsPlanos.efetiva(projeto, pl)?.let { it.emoji + " " }.orEmpty()
+            val contagem = ligacao + (if (pl.takes.size > 1) "🎞${pl.takes.size} " else "") +
+                com.chromebrothers.navegador.regras.PapeisDasReferencias.icones(pl.referencias).let { if (it.isEmpty()) "" else "$it " }
+            val texto = prefixo + contagem + pl.titulo.ifBlank { context.getString(R.string.estudio_plano_sem_descricao) }
+            // Take novo esperando: selo azul "novo" no fim do plano.
+            var direita = caixa.right
+            if (pl.takesNovos > 0) {
+                val rotulo = context.getString(R.string.estudio_take_novo)
+                val larguraDoSelo = tintaDoSeloNovo.measureText(rotulo) + 12f * d
+                val alto = 18f * d
+                val topo = caixa.top + (alturaDosPlanos - alto) / 2f
+                retangulo.set(caixa.right - larguraDoSelo - 5f * d, topo, caixa.right - 5f * d, topo + alto)
+                if (retangulo.left > x + 30f * d) {
+                    canvas.drawRoundRect(retangulo, alto / 2f, alto / 2f, tintaDoFundoDoSeloNovo)
+                    canvas.drawText(rotulo, retangulo.left + 6f * d, retangulo.centerY() + 4f * d, tintaDoSeloNovo)
+                    direita = retangulo.left
+                }
+            }
+            val cabe = android.text.TextUtils.ellipsize(texto, tintaDoTextoDoPlano, direita - x - 6f * d, android.text.TextUtils.TruncateAt.END)
+            canvas.drawText(cabe, 0, cabe.length, x, caixa.top + alturaDosPlanos / 2f + 4f * d, if (pl.id in planosGerando) tintaDoGerando else tintaDoTextoDoPlano)
+            canvas.restore()
+        }
+        if (!projeto.planosVisiveis) {
+            retangulo.set(larguraDoCabecalho, topoDosPlanos, width.toFloat(), topoDosPlanos + alturaDosPlanos)
+            canvas.drawRect(retangulo, tintaDoEscondido)
+        }
+        val sel = planoSelecionado?.let { id -> projeto.planos.firstOrNull { it.id == id } } ?: return
+        val caixa = caixaDoPlano(sel)
+        canvas.drawRoundRect(caixa, raio, raio, tintaDaBorda)
+        if (!sel.temVideo) {
+            desenharAlca(canvas, caixa.left - larguraDaAlca, caixa.top, caixa.left + 2f * d, alturaDosPlanos)
+            desenharAlca(canvas, caixa.right - 2f * d, caixa.top, caixa.right + larguraDaAlca, alturaDosPlanos)
+        }
+    }
+
+    private fun planoEm(x: Float, y: Float): com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo? {
+        if (!naTrilhaDePlanos(y)) return null
+        val ms = msDe(x)
+        return projeto.planos.lastOrNull { ms >= it.posicaoMs && ms < it.fimMs }
+    }
+
+    private enum class ParteDoPlano { INICIO, FIM, CORPO }
+    private var mexendoNoPlano: ParteDoPlano? = null
+    private var planoNoToque: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo? = null
+    private var mexeuNoPlano = false
+
+    /** Arrastar o plano selecionado (corpo) ou as alças dele (sem vídeo). true: o evento foi usado aqui. */
+    private fun toqueNosPlanos(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                mexendoNoPlano = null
+                mexeuNoPlano = false
+                val pl = planoSelecionado?.let { id -> projeto.planos.firstOrNull { it.id == id } } ?: return false
+                if (event.y < topoDosPlanos - 6f * d || event.y > topoDosPlanos + alturaDosPlanos + 6f * d) return false
+                val esquerda = xDe(pl.posicaoMs)
+                val direita = xDe(pl.fimMs)
+                val folga = 10f * d
+                mexendoNoPlano = when {
+                    !pl.temVideo && event.x in (esquerda - larguraDaAlca - folga)..(esquerda + folga) -> ParteDoPlano.INICIO
+                    !pl.temVideo && event.x in (direita - folga)..(direita + larguraDaAlca + folga) -> ParteDoPlano.FIM
+                    event.x in esquerda..direita -> ParteDoPlano.CORPO
+                    else -> null
+                }
+                planoNoToque = pl
+                return mexendoNoPlano != null
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val parte = mexendoNoPlano ?: return false
+                val pl = planoNoToque ?: return false
+                val dx = event.x - xAoComecar
+                if (!mexeuNoPlano && abs(dx) <= 6f * d) return true
+                if (!mexeuNoPlano) {
+                    mexeuNoPlano = true
+                    rolagem.forceFinished(true)
+                }
+                val delta = (dx / pxPorMs).roundToLong()
+                val pontos = { ImaDaLinhaDoTempoDoEstudio.pontos(projeto, agulhaMs = posicaoMs) + projeto.planos.filter { it.id != pl.id }.flatMap { listOf(it.posicaoMs, it.fimMs) } }
+                ajusteDoPlano = when (parte) {
+                    ParteDoPlano.CORPO -> {
+                        var alvo = (pl.posicaoMs + delta).coerceAtLeast(0L)
+                        if (ima) {
+                            val e = ImaDaLinhaDoTempoDoEstudio.encaixarBloco(alvo, pl.duracaoMs, pontos(), limiarDoImaMs)
+                            alvo = e.valor.coerceAtLeast(0L)
+                            guiaMs = e.guiaMs
+                        }
+                        Triple(pl.id, alvo, pl.duracaoMs)
+                    }
+                    ParteDoPlano.INICIO -> {
+                        val inicio = encaixarBorda((pl.posicaoMs + delta).coerceIn(0L, pl.fimMs - EdicaoDoProjetoDeVideoDoEstudio.DURACAO_MINIMA_MS), pontos)
+                            .coerceIn(0L, pl.fimMs - EdicaoDoProjetoDeVideoDoEstudio.DURACAO_MINIMA_MS)
+                        Triple(pl.id, inicio, pl.fimMs - inicio)
+                    }
+                    ParteDoPlano.FIM -> {
+                        val fim = encaixarBorda(pl.fimMs + delta, pontos).coerceAtLeast(pl.posicaoMs + EdicaoDoProjetoDeVideoDoEstudio.DURACAO_MINIMA_MS)
+                        Triple(pl.id, pl.posicaoMs, fim - pl.posicaoMs)
+                    }
+                }
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val parte = mexendoNoPlano ?: return false
+                mexendoNoPlano = null
+                val pl = planoNoToque
+                val ajuste = ajusteDoPlano
+                ajusteDoPlano = null
+                guiaMs = null
+                if (!mexeuNoPlano) {
+                    // Só tocou no plano selecionado: desseleciona.
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        planoSelecionado = null
+                        ouvinte?.aoSelecionarPlano(null)
+                    }
+                } else if (event.actionMasked == MotionEvent.ACTION_UP && pl != null && ajuste != null) {
+                    when (parte) {
+                        ParteDoPlano.CORPO -> ouvinte?.aoMoverPlano(pl.id, ajuste.second)
+                        ParteDoPlano.INICIO -> ouvinte?.aoApararPlano(pl.id, ajuste.second, null)
+                        ParteDoPlano.FIM -> ouvinte?.aoApararPlano(pl.id, null, ajuste.second + ajuste.third)
+                    }
+                }
+                mexeuNoPlano = false
+                cancelarGestos(event)
+                invalidate()
+                return true
+            }
+        }
+        return mexendoNoPlano != null
     }
 
     // ---- trilhas de vídeo ----
@@ -1107,6 +1346,22 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
                 ouvinte?.aoMarcar(marcados)
                 return true
             }
+            if (naTrilhaDePlanos(e.y)) {
+                val pl = planoEm(e.x, e.y)
+                val novo = if (pl == null || pl.id == planoSelecionado) null else pl.id
+                val tinhaClipe = selecionado != null
+                val tinhaAudio = audioSelecionado != null
+                planoSelecionado = novo
+                if (novo == null) {
+                    // Tocou no vazio da trilha: tira qualquer seleção.
+                    selecionado = null
+                    audioSelecionado = null
+                }
+                if (tinhaClipe && selecionado == null) ouvinte?.aoSelecionar(null)
+                if (tinhaAudio && audioSelecionado == null) ouvinte?.aoSelecionarAudio(null)
+                ouvinte?.aoSelecionarPlano(novo)
+                return true
+            }
             val ms = msDe(e.x)
             if (e.y >= topoDoAudio - espacoEntreFaixas) {
                 val faixa = ((e.y - topoDoAudio) / (alturaDoAudio + espacoEntreFaixas)).toInt().coerceAtLeast(0)
@@ -1523,6 +1778,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         acompanharDedos(event)
         if (toqueDoLaco(event)) return true
         if (multipla) return toqueNoModoDeVarios(event)
+        if (toqueNosPlanos(event)) return true
         acompanharToqueLongo(event)
         if (toqueNoVideo(event)) return true
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) guiaMs = null

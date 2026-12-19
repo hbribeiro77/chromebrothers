@@ -69,6 +69,11 @@ button:disabled { opacity: 0.5; }
 .ref .ordem { position: absolute; left: 3px; top: 3px; background: rgba(0, 0, 0, 0.72); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 8px; pointer-events: none; }
 .ref.arrastando { z-index: 5; opacity: 0.85; }
 .ref.arrastando img { outline: 2px solid #2F6FED; outline-offset: 1px; }
+.ref .selo-papel { position: absolute; left: 2px; right: 2px; bottom: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; background: rgba(232, 176, 74, 0.94); color: #121418; font-size: 9px; font-weight: 700; padding: 1px 2px; border-radius: 6px; pointer-events: none; }
+.plano-do-estudio { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: #fff4d6; border: 1px solid #e8c766; font-size: 13px; color: #4a3b00; }
+.plano-do-estudio[hidden] { display: none; }
+.plano-do-estudio span { flex: 1; }
+.plano-do-estudio button { min-height: 28px; padding: 2px 8px; }
 ${TrechoDosElementosNosGeradores.CSS}</style>
 </head>
 <body>
@@ -79,6 +84,7 @@ ${TrechoDosElementosNosGeradores.CSS}</style>
 <div id="mcps"></div>
 </div>
 ${TrechoDosElementosNosGeradores.BLOCO}
+<div id="planoDoEstudio" class="plano-do-estudio" hidden><span id="textoDoPlano"></span><button type="button" id="btnSoltarPlano" title="Gerar sem mandar para o plano">✕</button></div>
 <label>Prompt
 <textarea id="prompt" maxlength="4000" placeholder="Descreva a imagem"></textarea>
 </label>
@@ -318,6 +324,12 @@ function pintarRefs(r) {
     x.textContent = "×";
     x.addEventListener("click", function () { limparIndice(indice); });
     wrap.appendChild(img);
+    if (it.papel) {
+      var papel = document.createElement("span");
+      papel.className = "selo-papel";
+      papel.textContent = it.papel;
+      wrap.appendChild(papel);
+    }
     if (itens.length > 1) {
       var ordem = document.createElement("span");
       ordem.className = "ordem";
@@ -791,8 +803,21 @@ function mostrarAvisoDaReceita(avisos) {
     elStatus.appendChild(desfazer);
   }
 }
+/** Plano do Estúdio que vai receber a imagem como quadro-chave ({projeto, plano, titulo, quadro}); null = pedido comum. */
+var planoDoEstudio = null;
+function mostrarPlanoDoEstudio() {
+  var caixa = document.getElementById("planoDoEstudio");
+  if (!caixa) return;
+  caixa.hidden = !planoDoEstudio;
+  if (typeof guardarFormulario === "function") guardarFormulario();
+  document.getElementById("textoDoPlano").textContent = planoDoEstudio
+    ? "▶ A imagem vira o quadro-chave (quadro inicial) do plano “" + (planoDoEstudio.titulo || "sem descrição") + "” do Estúdio."
+    : "";
+}
 function preencherComReceita(r) {
   if (!r || !r.ok) { if (r && r.erro) mostrar(r.erro, true); return; }
+  planoDoEstudio = r.planoDoEstudio || null;
+  mostrarPlanoDoEstudio();
   var p = r.pedido || {};
   var avisos = (r.avisos || []).slice();
   textoAntesDaReceita = ta.value;
@@ -822,10 +847,25 @@ function preencherComReceita(r) {
 }
 function usarDeNovo(c) {
   // Com receita: ela inteira. Card antigo: prompt, MCP e modelo guardados no próprio card.
-  preencherComReceita(ponte(function () {
+  var r = ponte(function () {
     if (chromebrothers.usarCardDeNovo) return chromebrothers.usarCardDeNovo(TIPO_DO_GERADOR, c.id);
     return chromebrothers.usarReceitaDeNovo(c.idDaReceita || "");
-  }));
+  });
+  // O status fica no topo, longe do card: o resultado (ou o erro) também aparece num aviso flutuante.
+  if (!r || !r.ok) {
+    var msg = (r && r.erro) || "Não consegui usar de novo este pedido.";
+    mostrar(msg, true);
+    avisoFlutuante(msg, true);
+    return;
+  }
+  try {
+    preencherComReceita(r);
+  } catch (e) {
+    avisoFlutuante("Falha ao preencher o formulário: " + (e && e.message ? e.message : e), true);
+    return;
+  }
+  avisoFlutuante("Pedido #" + c.numero + " carregado no formulário. Revise e toque em Gerar.");
+  destacarFormulario();
 }
 function tentarDeNovo(c) {
   var r = ponte(function () { return chromebrothers.repetirCardDeImagemMcp(c.id); });
@@ -861,17 +901,24 @@ function gerar() {
     quantidade: q,
     temReferencia: qtdRefs > 0,
     proporcao: selProp.value || "1:1",
-    resolucao: selRes.value || "1k"
+    resolucao: selRes.value || "1k",
+    estudio: planoDoEstudio || undefined
   });
   var r = ponte(function () { return chromebrothers.gerarImagensMcp(pedido); });
   if (!r.ok) { mostrar(r.erro || "Não foi possível gerar.", true); return; }
   var novos = r.cards || [];
   novos.forEach(pintarCard);
-  mostrar(novos.length === 1 ? "1 imagem pedida." : (novos.length + " imagens pedidas."));
+  var paraOPlano = !!planoDoEstudio;
+  // O plano já tem seu pedido: o próximo Gerar volta a ser um pedido comum.
+  planoDoEstudio = null;
+  mostrarPlanoDoEstudio();
+  mostrar((novos.length === 1 ? "1 imagem pedida." : (novos.length + " imagens pedidas.")) +
+    (paraOPlano ? " Quando ficar pronta, vira o quadro-chave do plano." : ""));
 }
 
 ${TrechoDosElementosNosGeradores.JS}
 ${TrechoDosModelosRecentesNosGeradores.JS}
+${TrechoDoRascunhoNosGeradores.JS}
 pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });
@@ -879,6 +926,7 @@ document.getElementById("btnLimpar").addEventListener("click", limpar);
 selModelo.addEventListener("change", informarModelo);
 document.getElementById("btnAtualizarModelos").addEventListener("click", atualizarModelos);
 btn.addEventListener("click", gerar);
+document.getElementById("btnSoltarPlano").addEventListener("click", function () { planoDoEstudio = null; mostrarPlanoDoEstudio(); });
 setInterval(atualizarTemposDosCards, 30000);
 /** Mostra as referências que o app guarda para este gerador (nada fica escondido entre aberturas). */
 function sincronizarRefs() {
@@ -889,6 +937,8 @@ function sincronizarRefs() {
 document.addEventListener("DOMContentLoaded", function () {
   carregarProjetos();
   carregarMcps();
+  // O que estava no formulário volta (prompt, MCPs, modelo…); uma receita pendente passa por cima.
+  restaurarFormulario();
   sincronizarRefs();
   restaurarCards();
   buscarReceitaPendente();

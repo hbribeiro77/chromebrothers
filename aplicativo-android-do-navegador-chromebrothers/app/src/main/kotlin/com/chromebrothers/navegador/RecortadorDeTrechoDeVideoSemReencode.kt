@@ -203,6 +203,13 @@ class RecortadorDeTrechoDeVideoSemReencode(private val context: Context) {
     }
 
     /**
+     * Trecho de [uri] em [destino], sem encode e sem publicar (na thread de quem chama). Começa no
+     * quadro-chave em/antes de [inicioMs]. Devolve o início efetivo (ms).
+     */
+    fun recortarParaArquivo(uri: String, inicioMs: Long, fimMs: Long, destino: File): Long =
+        copiarTrecho(uri, inicioMs, fimMs, destino)
+
+    /**
      * Cópia pura (sem encode): do quadro-chave em/antes de [inicioMs] até [fimMs]; tempos recomeçam do zero.
      * Devolve o início efetivo (ms).
      */

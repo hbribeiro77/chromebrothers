@@ -493,12 +493,12 @@ class GestorDasJanelasFlutuantesDaColecaoDoChatDoNavegador(
     fun geradorDoTipo(tipo: String): PainelDaColecaoFlutuanteDoChatDoNavegador? =
         janelas.lastOrNull { it.tipoDoGeradorMcpAberto() == tipo }
 
-    /** "imagem"/"video" se a janela sob o ponto mostra um gerador MCP; "" caso contrário. */
-    fun tipoGeradorMcpSobPonto(xNaTela: Float, yNaTela: Float): String {
-        val janela = painelSobPonto(xNaTela, yNaTela) ?: return ""
-        return com.chromebrothers.navegador.regras.DestinoDoArrasteDaBibliotecaParaReferenciaMcp
-            .tipoDoComponentePeloId(janela.idOrigemDaBibliotecaAtual())
-    }
+    /**
+     * Onde a mídia solta no ponto vira referência: "imagem"/"video" (gerador MCP), "elemento" (tela de
+     * elementos de geração) ou "" (nenhum).
+     */
+    fun tipoGeradorMcpSobPonto(xNaTela: Float, yNaTela: Float): String =
+        painelSobPonto(xNaTela, yNaTela)?.tipoDeDestinoDeReferencia().orEmpty()
 
     private fun quantidadeVisivel(): Int = janelas.count { it.estaVisivelNaColecao() }
 

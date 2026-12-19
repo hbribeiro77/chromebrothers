@@ -12,6 +12,8 @@ data class RefDaReceitaDeGeracaoMcp(
     val extensao: String,
     val duracaoMs: Long = 0L,
     val hashDoQuadro: String = "",
+    /** [PapelDaReferencia.id] quando a referência veio de um plano do Estúdio ("" = sem papel). */
+    val papel: String = "",
 ) {
     val ehVideo: Boolean get() = tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO
     val nomeDoArquivo: String get() = "$hash.$extensao"
@@ -33,7 +35,7 @@ data class ReceitaDeGeracaoMcp(
 
         fun paraJson(r: ReceitaDeGeracaoMcp): String {
             val refs = r.refs.joinToString(",") { ref ->
-                """{"tipo":"${e(ref.tipo)}","nome":"${e(ref.nome)}","hash":"${e(ref.hash)}","extensao":"${e(ref.extensao)}","duracaoMs":${ref.duracaoMs},"hashDoQuadro":"${e(ref.hashDoQuadro)}"}"""
+                """{"tipo":"${e(ref.tipo)}","nome":"${e(ref.nome)}","hash":"${e(ref.hash)}","extensao":"${e(ref.extensao)}","duracaoMs":${ref.duracaoMs},"hashDoQuadro":"${e(ref.hashDoQuadro)}","papel":"${e(ref.papel)}"}"""
             }
             return """{"id":"${e(r.id)}","tipo":"${e(r.tipo)}","criadoEmMs":${r.criadoEmMs},"pedidoJson":"${e(r.pedidoJson)}","refs":[$refs]}"""
         }
@@ -54,6 +56,7 @@ data class ReceitaDeGeracaoMcp(
                     duracaoMs = TextoJsonDoChat.numeroDaChave(b, "duracaoMs")?.toLong() ?: 0L,
                     hashDoQuadro = TextoJsonDoChat.valorDaChave(b, "hashDoQuadro").orEmpty()
                         .takeIf { hashValido(it) }.orEmpty(),
+                    papel = TextoJsonDoChat.valorDaChave(b, "papel").orEmpty(),
                 )
             }
             return ReceitaDeGeracaoMcp(
