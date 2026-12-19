@@ -63,6 +63,8 @@ data class ProjetoDeVideoDoEstudio(
     val idioma: String = "pt",
     /** Pedir aos geradores de vídeo que não ponham música de fundo (só som ambiente, efeitos e falas). */
     val semMusica: Boolean = true,
+    /** Quanto o gerador de vídeo usado faz numa geração (limite das sequências de planos). */
+    val duracaoMaximaS: Int = 15,
 )
 
 /**
@@ -366,7 +368,7 @@ object EdicaoDoProjetoDeVideoDoEstudio {
             appendLine(listOf("trilhav", t.id, t.nome, t.visivel, t.mudo, t.volume).joinToString("\t") { cod(it.toString()) })
         }
         if (!p.planosVisiveis) appendLine("planos\tfalse")
-        appendLine(listOf("filme", p.idioma, p.semMusica).joinToString("\t") { cod(it.toString()) })
+        appendLine(listOf("filme", p.idioma, p.semMusica, p.duracaoMaximaS).joinToString("\t") { cod(it.toString()) })
         p.roteiro?.let { r ->
             appendLine(
                 listOf("roteiro", r.ideia, r.duracaoAlvoS, r.estilo, r.idioma, r.elementos.joinToString(","), r.historia)
@@ -380,14 +382,14 @@ object EdicaoDoProjetoDeVideoDoEstudio {
             appendLine(
                 listOf(
                     "plano", pl.id, pl.descricao, pl.posicaoMs, pl.duracaoMs, pl.idDoVideo,
-                    pl.ligacao?.id.orEmpty(), pl.enquadramento?.id.orEmpty(),
+                    pl.ligacao?.id.orEmpty(), pl.enquadramento?.id.orEmpty(), pl.sequencia,
                 ).joinToString("\t") { cod(it.toString()) },
             )
             pl.takes.forEach { t ->
                 appendLine(
                     listOf(
                         "take", pl.id, t.id, t.uri, t.titulo, t.duracaoMs, t.largura, t.altura, t.criadoEmMs,
-                        t.origem, t.modelo, t.prompt, t.idDaReceita, t.visto, t.inicioMs,
+                        t.origem, t.modelo, t.prompt, t.idDaReceita, t.visto, t.inicioMs, t.fimMs,
                     ).joinToString("\t") { cod(it.toString()) },
                 )
             }
@@ -411,6 +413,7 @@ object EdicaoDoProjetoDeVideoDoEstudio {
         var roteiro: RoteiroDoProjetoDeVideo? = null
         var idioma: String? = null
         var semMusica = true
+        var duracaoMaximaS = 15
         val elenco = mutableListOf<ItemDoElenco>()
         // Projeto de antes das trilhas de vídeo iguais: clipes em sequência na "principal", com o estado
         // dela numa linha "video"; e (por pouco tempo) clipes por cima em linhas "cobertura".
@@ -529,12 +532,14 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                 "filme" -> {
                     idioma = campos.getOrNull(1)?.takeIf { it == "pt" || it == "en" }
                     semMusica = campos.getOrNull(2)?.toBooleanStrictOrNull() ?: true
+                    duracaoMaximaS = campos.getOrNull(3)?.toIntOrNull()?.coerceIn(5, 120) ?: 15
                 }
                 "plano" -> runCatching {
                     planos += PlanoDoProjetoDeVideo(
                         campos[1], campos[2], campos[3].toLong(), campos[4].toLong(), campos.getOrNull(5).orEmpty(),
                         ligacao = campos.getOrNull(6)?.let { LigacaoComOAnterior.de(it) },
                         enquadramento = campos.getOrNull(7)?.let { EnquadramentoDoPlano.de(it) },
+                        sequencia = campos.getOrNull(8).orEmpty(),
                     )
                 }
                 "take" -> runCatching {
@@ -552,6 +557,7 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                         idDaReceita = campos[12],
                         visto = campos[13].toBoolean(),
                         inicioMs = campos.getOrNull(14)?.toLongOrNull() ?: 0L,
+                        fimMs = campos.getOrNull(15)?.toLongOrNull() ?: 0L,
                     )
                     val k = planos.indexOfLast { it.id == campos[1] }
                     if (k >= 0) planos[k] = planos[k].copy(takes = planos[k].takes + t)
@@ -578,6 +584,7 @@ object EdicaoDoProjetoDeVideoDoEstudio {
                 // Projetos de antes: o idioma era só do roteiro.
                 idioma = idioma ?: roteiro?.idioma?.takeIf { it == "en" } ?: "pt",
                 semMusica = semMusica,
+                duracaoMaximaS = duracaoMaximaS,
             ),
         )
         val antigo = trilhas.isEmpty() && audios.isNotEmpty() && audios.all { it.trilha.isEmpty() } &&

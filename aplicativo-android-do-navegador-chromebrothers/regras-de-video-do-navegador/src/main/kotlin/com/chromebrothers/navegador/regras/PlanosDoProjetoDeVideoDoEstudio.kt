@@ -22,6 +22,8 @@ data class PlanoDoProjetoDeVideo(
     val ligacao: LigacaoComOAnterior? = null,
     /** Enquadramento pedido; null = livre. */
     val enquadramento: EnquadramentoDoPlano? = null,
+    /** Sequência: planos seguidos com o mesmo id saem de um só vídeo ("" = gerado sozinho). */
+    val sequencia: String = "",
 ) {
     val takesNovos get() = takes.count { !it.visto }
     val fimMs get() = posicaoMs + duracaoMs
@@ -48,6 +50,8 @@ data class TakeDoPlano(
     val visto: Boolean = true,
     /** Onde o take começa a valer na linha do tempo (continua e corta: logo depois do corte). */
     val inicioMs: Long = 0L,
+    /** Onde o take para de valer (sequência: o pedaço deste plano no vídeo longo); 0 = até o fim. */
+    val fimMs: Long = 0L,
 )
 
 /**
@@ -163,7 +167,7 @@ object EdicaoDosPlanosDoProjetoDeVideo {
         titulo = t.titulo,
         duracaoDaFonteMs = t.duracaoMs,
         inicioMs = t.inicioMs.coerceIn(0L, (t.duracaoMs - E.DURACAO_MINIMA_MS).coerceAtLeast(0L)),
-        fimMs = t.duracaoMs,
+        fimMs = if (t.fimMs > t.inicioMs + E.DURACAO_MINIMA_MS) t.fimMs.coerceAtMost(t.duracaoMs) else t.duracaoMs,
         largura = t.largura,
         altura = t.altura,
     )
@@ -181,6 +185,27 @@ object EdicaoDosPlanosDoProjetoDeVideo {
             return preencher(comTake, id, clipeDoTake(take, idDoClipe)) ?: comTake
         }
         return trocar(p, id) { it.copy(takes = it.takes + take.copy(visto = false)) }
+    }
+
+    /**
+     * Sequência pronta: um take por plano, na ordem. Plano vazio entra colado no fim do vídeo do anterior
+     * da sequência (os pedaços ficam seguidos, como no vídeo longo).
+     */
+    fun adicionarTakesDaSequencia(
+        p: ProjetoDeVideoDoEstudio,
+        takes: List<Pair<String, TakeDoPlano>>,
+        novoIdDeClipe: () -> String,
+    ): ProjetoDeVideoDoEstudio {
+        var atual = p
+        var anterior: String? = null
+        takes.forEach { (id, take) ->
+            val pl = plano(atual, id)
+            val ant = anterior?.let { plano(atual, it) }
+            if (pl != null && !pl.temVideo && ant != null && ant.temVideo) atual = mover(atual, id, ant.fimMs)
+            atual = adicionarTake(atual, id, take, novoIdDeClipe()) ?: atual
+            anterior = id
+        }
+        return atual
     }
 
     /** O take [idDoTake] passa a ser o vídeo do plano na linha do tempo (mesmo clipe, lugar e trilha). */

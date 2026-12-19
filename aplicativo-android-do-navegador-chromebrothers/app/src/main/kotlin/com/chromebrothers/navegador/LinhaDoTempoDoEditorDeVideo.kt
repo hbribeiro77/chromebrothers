@@ -366,6 +366,7 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
         textSize = 11f * d
         isFakeBoldText = true
     }
+    private val tintaDaSequencia = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#B388FF") }
     private val tintaDoGerando by lazy {
         android.text.TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#F5C518")
@@ -783,7 +784,13 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
                 pl.temVideo -> "✓ "
                 else -> ""
             }
-            val ligacao = com.chromebrothers.navegador.regras.LigacaoEntreOsPlanos.efetiva(projeto, pl)?.let { it.emoji + " " }.orEmpty()
+            val emSequencia = pl.sequencia.isNotBlank() && projeto.planos.count { it.sequencia == pl.sequencia } > 1
+            val primeiroDaSequencia = emSequencia &&
+                com.chromebrothers.navegador.regras.SequenciasDePlanosDoEstudio.daSequencia(projeto, pl).first().id == pl.id
+            // Dentro da sequência a ligação não conta (é o mesmo vídeo): mostra a corrente.
+            val ligacao = if (emSequencia && !primeiroDaSequencia) "⛓ "
+            else com.chromebrothers.navegador.regras.LigacaoEntreOsPlanos.efetiva(projeto, pl)?.let { it.emoji + " " }.orEmpty() +
+                if (emSequencia) "⛓ " else ""
             val contagem = ligacao + (if (pl.takes.size > 1) "🎞${pl.takes.size} " else "") +
                 com.chromebrothers.navegador.regras.PapeisDasReferencias.icones(pl.referencias).let { if (it.isEmpty()) "" else "$it " }
             val texto = prefixo + contagem + pl.titulo.ifBlank { context.getString(R.string.estudio_plano_sem_descricao) }
@@ -804,6 +811,15 @@ class LinhaDoTempoDoEditorDeVideo(context: Context) : View(context) {
             val cabe = android.text.TextUtils.ellipsize(texto, tintaDoTextoDoPlano, direita - x - 6f * d, android.text.TextUtils.TruncateAt.END)
             canvas.drawText(cabe, 0, cabe.length, x, caixa.top + alturaDosPlanos / 2f + 4f * d, if (pl.id in planosGerando) tintaDoGerando else tintaDoTextoDoPlano)
             canvas.restore()
+        }
+        // Sequências: uma faixa roxa embaixo dos planos que saem do mesmo vídeo (por cima das caixas).
+        projeto.planos.filter { it.sequencia.isNotBlank() }.groupBy { it.sequencia }.values.forEach { grupo ->
+            if (grupo.size < 2) return@forEach
+            val caixas = grupo.map { caixaDoPlano(it) }
+            val esquerda = maxOf(caixas.minOf { it.left }, larguraDoCabecalho)
+            if (esquerda >= caixas.maxOf { it.right }) return@forEach
+            retangulo.set(esquerda, caixas.maxOf { it.bottom } - 4f * d, caixas.maxOf { it.right }, caixas.maxOf { it.bottom })
+            canvas.drawRect(retangulo, tintaDaSequencia)
         }
         if (!projeto.planosVisiveis) {
             retangulo.set(larguraDoCabecalho, topoDosPlanos, width.toFloat(), topoDosPlanos + alturaDosPlanos)

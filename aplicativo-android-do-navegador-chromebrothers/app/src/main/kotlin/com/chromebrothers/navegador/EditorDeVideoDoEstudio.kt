@@ -40,6 +40,7 @@ import com.chromebrothers.navegador.regras.ClipeDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.PapelDaReferencia as PR
 import com.chromebrothers.navegador.regras.TrilhasDeVideoDoEstudio as V
 import com.chromebrothers.navegador.regras.SelecaoDoProjetoDeVideoDoEstudio as S
+import com.chromebrothers.navegador.regras.SequenciasDePlanosDoEstudio as SQ
 import com.chromebrothers.navegador.regras.EdicaoDosAudiosDoProjetoDeVideo
 import com.chromebrothers.navegador.regras.EdicaoDoProjetoDeVideoDoEstudio
 import com.chromebrothers.navegador.regras.MovimentoDaMidiaGeradaParaAGaleria
@@ -102,6 +103,8 @@ class EditorDeVideoDoEstudio(
         val videoDoAnterior: File? = null,
         /** Continua e corta: o take chega aparado logo depois do corte. */
         val cortarOComeco: Boolean = false,
+        /** Sequência: os planos (id, duração) que saem deste vídeo, na ordem; vazio = só [plano]. */
+        val planosDaSequencia: List<Pair<String, Long>> = emptyList(),
     )
 
     private val d = activity.resources.displayMetrics.density
@@ -185,6 +188,20 @@ class EditorDeVideoDoEstudio(
                 mudarSemDesfazer(novo)
                 Toast.makeText(activity, activity.getString(R.string.estudio_take_novo_no_plano, antes.titulo), Toast.LENGTH_LONG).show()
             }
+            janelaDeTakes?.let { if (it.aberto) it.atualizar?.invoke() }
+            return true
+        }
+
+        override fun aoSequenciaPronta(
+            destino: PlanosDoEstudioEmGeracao.Destino,
+            takes: List<Pair<String, com.chromebrothers.navegador.regras.TakeDoPlano>>,
+        ): Boolean {
+            if (!estaAberto() || destino.projeto != idDoProjeto) return false
+            val novo = P.adicionarTakesDaSequencia(projeto, takes) { novoIdDeClipe() }
+            if (novo == projeto) return true
+            // Uma mudança só (um desfazer tira a sequência inteira da linha do tempo).
+            aplicar(novo)
+            Toast.makeText(activity, activity.getString(R.string.estudio_sequencia_pronta, takes.size), Toast.LENGTH_LONG).show()
             janelaDeTakes?.let { if (it.aberto) it.atualizar?.invoke() }
             return true
         }
@@ -875,7 +892,7 @@ class EditorDeVideoDoEstudio(
     private val DURACOES_DO_PLANO_S = listOf(3, 5, 8, 10, 15)
 
     /** Durações que o gerador de vídeo oferece. */
-    private val DURACOES_DO_GERADOR_S = listOf(2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30)
+    private val DURACOES_DO_GERADOR_S = listOf(2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 35, 40, 45, 50, 60)
 
     private fun planoSelecionado() = linha.planoSelecionado?.let { P.plano(projeto, it) }
 
@@ -944,14 +961,20 @@ class EditorDeVideoDoEstudio(
                 guardarAgora()
                 aoGerarImagemLivre(prompt)
             },
+            duracaoMaximaS = projeto.duracaoMaximaS,
         ).mostrar()
     }
 
     private fun criarPlanosDoRoteiro(lista: List<com.chromebrothers.navegador.regras.PlanoSugeridoPeloRoteiro>) {
-        val novos = lista.map {
+        val novos0 = lista.map {
             P.novo("p-" + novoIdDeClipe(), it.textoDoPlano(projeto.idioma == "en"), it.duracaoS * 1000L, 0)
                 .copy(ligacao = it.ligacao, enquadramento = it.enquadramento)
         }
+        // Sequências pedidas pela IA (até a duração por geração): cada grupo ganha um id.
+        val grupos = com.chromebrothers.navegador.regras.RoteiroDoEstudio.gruposDeSequencia(lista, projeto.duracaoMaximaS)
+        val sequenciaDe = mutableMapOf<Int, String>()
+        grupos.forEach { g -> val sid = "s-" + novoIdDeClipe(); g.forEach { sequenciaDe[it] = sid } }
+        val novos = novos0.mapIndexed { i, pl -> sequenciaDe[i]?.let { pl.copy(sequencia = it) } ?: pl }
         aplicar(P.adicionarEmSequencia(projeto, novos), selecionar = null, audio = null)
         val primeiro = novos.firstOrNull()?.let { P.plano(projeto, it.id) } ?: return
         linha.planoSelecionado = primeiro.id
@@ -1087,8 +1110,10 @@ class EditorDeVideoDoEstudio(
         }
     }
 
-    private fun duracaoDoGerador(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo): Int {
-        val segundos = ((pl.duracaoMs + 999) / 1000).toInt()
+    private fun duracaoDoGerador(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo): Int = duracaoDoGerador(pl.duracaoMs)
+
+    private fun duracaoDoGerador(duracaoMs: Long): Int {
+        val segundos = ((duracaoMs + 999) / 1000).toInt()
         return DURACOES_DO_GERADOR_S.firstOrNull { it >= segundos } ?: DURACOES_DO_GERADOR_S.last()
     }
 
@@ -1121,11 +1146,14 @@ class EditorDeVideoDoEstudio(
             }
             return
         }
-        val refs = referenciasParaGerar(pl)
-        val ligacao = LG.efetiva(projeto, pl)
+        // Sequência: os planos saem de um só vídeo; a ligação e o quadro inicial são os do primeiro.
+        val seq = SQ.daSequencia(projeto, pl)
+        val primeiro = seq.first()
+        val refs = if (seq.size > 1) referenciasDaSequencia(seq) else referenciasParaGerar(pl)
+        val ligacao = LG.efetiva(projeto, primeiro)
         // Ligação com o anterior: o último quadro do vídeo dele vai junto (como clima ou quadro inicial).
         // Se o plano já tem quadro inicial (um quadro-chave), o do anterior fica só como clima.
-        val temInicio = pl.referencias.any { !it.ehElemento && it.papel == PR.QUADRO_INICIAL }
+        val temInicio = primeiro.referencias.any { !it.ehElemento && it.papel == PR.QUADRO_INICIAL }
         val papelDoQuadro = ligacao?.papelDoUltimoQuadro
             ?.let { if (temInicio && it == PR.QUADRO_INICIAL) PR.CLIMA else it }
         // Continua e corta: o fim do vídeo anterior também vai, como vídeo de referência.
@@ -1135,13 +1163,19 @@ class EditorDeVideoDoEstudio(
             File(activity.filesDir, AtividadePrincipalDoNavegadorChromebrothers.PASTA_DOS_VIDEOS_DE_REFERENCIA)
                 .apply { mkdirs() }.let { File(it, "fim-do-anterior-${UUID.randomUUID().toString().take(12)}.mp4") }
         }
-        comUltimoQuadroDoAnterior(pl, papelDoQuadro, refs, destinoDoFim) { todas, substituir, aviso, video ->
-            val prompt = LG.promptParaGerar(projeto, pl, comVideoDoAnterior = video != null)
+        comUltimoQuadroDoAnterior(primeiro, papelDoQuadro, refs, destinoDoFim) { todas, substituir, aviso, video ->
+            val emSequencia = seq.size > 1
+            val duracao = if (emSequencia) duracaoDoGerador(SQ.duracaoDoVideoMs(projeto, seq)) else duracaoDoGerador(pl)
+            // O gerador só tem durações fixas: a sobra fica com o último plano (no prompt e na divisão).
+            val duracoesNoVideo = SQ.duracoesNoVideo(projeto, seq, duracao * 1000L)
+            val prompt = if (emSequencia) SQ.prompt(projeto, seq, comVideoDoAnterior = video != null, duracaoPedidaMs = duracao * 1000L)
+            else LG.promptParaGerar(projeto, pl, comVideoDoAnterior = video != null)
             pronto(
                 PedidoDoPlano(
-                    id, pl.id, pl.titulo, prompt, duracaoDoGerador(pl), proporcao,
+                    id, primeiro.id, primeiro.titulo, prompt, duracao, proporcao,
                     referencias = todas, substituirReferencias = substituir, idioma = idioma, videoDoAnterior = video,
                     cortarOComeco = ligacao == com.chromebrothers.navegador.regras.LigacaoComOAnterior.CONTINUA_E_CORTA,
+                    planosDaSequencia = if (emSequencia) seq.map { it.id }.zip(duracoesNoVideo) else emptyList(),
                 ),
                 aviso,
             )
@@ -1219,6 +1253,7 @@ class EditorDeVideoDoEstudio(
         fichaDoPlano = ficha
         var quadroChave = false
         var versao = 0
+        var rotularGerar: ((com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo) -> Unit)? = null
 
         val modos = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val resumo = TextView(activity).apply {
@@ -1375,6 +1410,57 @@ class EditorDeVideoDoEstudio(
                 conteudo.addView(texto(ligacao.explicacao, "#8A9099", 12f))
             }
 
+            // Sequência: os planos que saem do mesmo vídeo.
+            if (!quadroChave) {
+                val seq = SQ.daSequencia(projeto, pl)
+                val maximoMs = projeto.duracaoMaximaS * 1000L
+                cabecalho(activity.getString(R.string.estudio_ficha_sequencia))
+                if (seq.size > 1) {
+                    val inicios = SQ.inicios(seq, SQ.comContinuacao(projeto, seq))
+                    // Os tempos são os do vídeo pedido ao gerador (durações fixas: a sobra fica com o último plano).
+                    val pedidoS = duracaoDoGerador(SQ.duracaoDoVideoMs(projeto, seq))
+                    val duracoes = SQ.duracoesNoVideo(projeto, seq, pedidoS * 1000L)
+                    seq.forEachIndexed { k, s ->
+                        val marca = if (s.id == pl.id) "▶ " else "   "
+                        conteudo.addView(texto(
+                            marca + activity.getString(
+                                R.string.estudio_ficha_sequencia_item, k + 1, inicios[k] / 1000.0, (inicios[k] + duracoes[k]) / 1000.0,
+                                s.titulo.ifBlank { activity.getString(R.string.estudio_plano_sem_descricao) },
+                            ),
+                            if (s.id == pl.id) "#F4F7FB" else "#C4C7CE", 13f,
+                        ))
+                    }
+                    conteudo.addView(texto(
+                        activity.getString(R.string.estudio_ficha_sequencia_total, pedidoS.toDouble(), projeto.duracaoMaximaS),
+                        "#8A9099", 12f,
+                    ))
+                    if (SQ.duracaoDoVideoMs(projeto, seq) > maximoMs) {
+                        conteudo.addView(texto(activity.getString(R.string.estudio_ficha_sequencia_passa_do_limite, projeto.duracaoMaximaS), "#FFB74D", 12f))
+                    }
+                } else {
+                    conteudo.addView(texto(activity.getString(R.string.estudio_ficha_sequencia_sozinho, projeto.duracaoMaximaS), "#8A9099", 12f))
+                }
+                val botoes = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                val prox = SQ.proximo(projeto, pl)
+                if (prox != null) {
+                    val cabe = SQ.duracaoDoVideoMs(projeto, seq + SQ.daSequencia(projeto, prox)) <= maximoMs
+                    botoes.addView(botaoDeTexto(activity.getString(R.string.estudio_ficha_juntar_com_o_proximo)) {
+                        val novo = SQ.juntarComOProximo(projeto, pl.id, maximoMs, "s-" + novoIdDeClipe())
+                        if (novo == null) {
+                            Toast.makeText(activity, activity.getString(R.string.estudio_ficha_sequencia_nao_cabe, projeto.duracaoMaximaS), Toast.LENGTH_LONG).show()
+                        } else {
+                            aplicar(novo)
+                        }
+                    }.apply { alpha = if (cabe) 1f else 0.45f })
+                }
+                if (seq.size > 1) {
+                    botoes.addView(botaoDeTexto(activity.getString(R.string.estudio_ficha_separar_da_sequencia)) {
+                        aplicar(SQ.separar(projeto, pl.id, "s-" + novoIdDeClipe()))
+                    })
+                }
+                if (botoes.childCount > 0) conteudo.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(botoes) })
+            }
+
             // Som e idioma do filme (valem para todos os planos do projeto).
             cabecalho(activity.getString(R.string.estudio_ficha_som_e_idioma))
             val opcoes = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -1392,6 +1478,21 @@ class EditorDeVideoDoEstudio(
                 ) { mudarSemDesfazer(projeto.copy(semMusica = !projeto.semMusica)) })
             }
             conteudo.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(opcoes) })
+            if (!quadroChave) {
+                // Duração máxima por geração (limite das sequências).
+                val maximos = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                SQ.DURACOES_MAXIMAS_S.forEach { s ->
+                    maximos.addView(botaoDeTexto(activity.getString(R.string.estudio_ficha_ate_segundos, s), destaque = projeto.duracaoMaximaS == s) {
+                        if (projeto.duracaoMaximaS != s) mudarSemDesfazer(projeto.copy(duracaoMaximaS = s))
+                    })
+                }
+                conteudo.addView(HorizontalScrollView(activity).apply { isHorizontalScrollBarEnabled = false; addView(maximos) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+                val modelo = previa?.modelo.orEmpty()
+                SQ.duracaoMaximaDoModelo(modelo)?.let { maximo ->
+                    conteudo.addView(texto(activity.getString(R.string.estudio_ficha_modelo_faz_ate, modelo, maximo), "#81C995", 12f).apply { setPadding(0, dp(4), 0, 0) })
+                }
+            }
             conteudo.addView(texto(activity.getString(R.string.estudio_ficha_som_e_idioma_nota), "#8A9099", 12f).apply { setPadding(0, dp(4), 0, 0) })
 
             // Quadro inicial (o quadro-chave).
@@ -1420,6 +1521,7 @@ class EditorDeVideoDoEstudio(
 
         fun montar() {
             val pl = P.plano(projeto, idDoPlano) ?: run { modal.fechar(); return }
+            rotularGerar?.invoke(pl)
             modos.removeAllViews()
             listOf(false to R.string.estudio_ficha_modo_video, true to R.string.estudio_ficha_modo_quadro).forEach { (q, rotulo) ->
                 val marcado = q == quadroChave
@@ -1463,10 +1565,19 @@ class EditorDeVideoDoEstudio(
         ficha.atualizar = { montar() }
         modal.botao(activity.getString(R.string.estudio_fechar))
         modal.botao(activity.getString(R.string.estudio_quadro_chave)) { P.plano(projeto, idDoPlano)?.let { gerarQuadroChave(it) } }
-        modal.botao(
+        val botaoGerar = modal.botao(
             activity.getString(if (pl0.temVideo) R.string.estudio_gerar_outro_take else R.string.estudio_gerar_plano),
             ModalEscuroDoNavegador.Botao.PRINCIPAL,
         ) { P.plano(projeto, idDoPlano)?.let { gerarPlano(it) } }
+        rotularGerar = { pl ->
+            botaoGerar.text = activity.getString(
+                when {
+                    SQ.emSequencia(projeto, pl) -> R.string.estudio_gerar_sequencia
+                    pl.temVideo -> R.string.estudio_gerar_outro_take
+                    else -> R.string.estudio_gerar_plano
+                },
+            )
+        }
         modal.aoFechar {
             versao++
             if (fichaDoPlano === ficha) fichaDoPlano = null
@@ -1622,6 +1733,12 @@ class EditorDeVideoDoEstudio(
     }
 
     /** Referências que vão para o gerador (arquivos; o quadro inicial primeiro); null = o plano não tem nenhuma. */
+    /** Referências de todos os planos da sequência, sem repetir; só o primeiro leva quadro inicial. */
+    private fun referenciasDaSequencia(seq: List<com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo>) =
+        seq.flatMapIndexed { k, pl ->
+            referenciasParaGerar(pl).orEmpty().filter { k == 0 || it.third != PR.QUADRO_INICIAL }
+        }.distinctBy { it.first.absolutePath }.ifEmpty { null }
+
     private fun referenciasParaGerar(pl: com.chromebrothers.navegador.regras.PlanoDoProjetoDeVideo) =
         if (pl.referencias.isEmpty()) null else pl.referencias
             .filterNot { it.ehElemento }

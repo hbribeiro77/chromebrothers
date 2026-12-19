@@ -14,17 +14,30 @@ object DeteccaoDoCorteNoComecoDoVideo {
     private const val LADO = 24
 
     /** Tempo (ms) do primeiro quadro depois do corte, ou null se não achou. */
-    fun achar(context: Context, uri: String): Long? = runCatching {
+    fun achar(context: Context, uri: String): Long? =
+        acharNasJanelas(context, uri, listOf(CorteNoComecoDoTake.PASSO_MS to CorteNoComecoDoTake.PROCURAR_ATE_MS)).firstOrNull()
+
+    /** Sequência: o corte perto de cada fronteira planejada (±[folgaMs]); null onde não achou. */
+    fun acharPerto(context: Context, uri: String, fronteiras: List<Long>, folgaMs: Long = 1_500L): List<Long?> =
+        acharNasJanelas(context, uri, fronteiras.map { (it - folgaMs).coerceAtLeast(CorteNoComecoDoTake.PASSO_MS) to it + folgaMs })
+
+    private fun acharNasJanelas(context: Context, uri: String, janelas: List<Pair<Long, Long>>): List<Long?> = runCatching {
         val r = MediaMetadataRetriever()
         try {
             val u = Uri.parse(uri)
             if (u.scheme == "file") r.setDataSource(u.path) else r.setDataSource(context, u)
             val duracao = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val ate = minOf(CorteNoComecoDoTake.PROCURAR_ATE_MS, duracao - 500L)
-            if (ate <= CorteNoComecoDoTake.PASSO_MS * 2) return@runCatching null
+            janelas.map { (de, ate0) -> acharNaJanela(r, de, minOf(ate0, duracao - 300L)) }
+        } finally {
+            runCatching { r.release() }
+        }
+    }.getOrElse { janelas.map { null } }
+
+    private fun acharNaJanela(r: MediaMetadataRetriever, de: Long, ate: Long): Long? {
+            if (ate - de <= CorteNoComecoDoTake.PASSO_MS * 2) return null
             val tempos = mutableListOf<Long>()
             val quadros = mutableListOf<IntArray>()
-            var t = CorteNoComecoDoTake.PASSO_MS
+            var t = de
             while (t <= ate) {
                 val b = r.getScaledFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST, LADO, LADO)
                 if (b != null) {
@@ -35,11 +48,8 @@ object DeteccaoDoCorteNoComecoDoVideo {
                 t += CorteNoComecoDoTake.PASSO_MS
             }
             val diferencas = (0 until quadros.size - 1).map { i -> diferenca(quadros[i], quadros[i + 1]) }
-            CorteNoComecoDoTake.escolher(tempos, diferencas)
-        } finally {
-            runCatching { r.release() }
-        }
-    }.getOrNull()
+            return CorteNoComecoDoTake.escolher(tempos, diferencas)
+    }
 
     private fun cinzas(b: Bitmap): IntArray {
         val px = IntArray(b.width * b.height)

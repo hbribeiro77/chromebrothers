@@ -39,7 +39,8 @@ data class PedidoDeGeracaoDeVideoViaMcpNaColecao(
         const val RESOLUCAO_PADRAO = "480p"
 
         const val DURACAO_MINIMA = 2
-        const val DURACAO_MAXIMA = 30
+        /** Modelos de vídeo longo (Happy Wan: até 45 s) e folga para os próximos. */
+        const val DURACAO_MAXIMA = 60
         const val DURACAO_PADRAO = 5
 
         private val regexArrayMcps =

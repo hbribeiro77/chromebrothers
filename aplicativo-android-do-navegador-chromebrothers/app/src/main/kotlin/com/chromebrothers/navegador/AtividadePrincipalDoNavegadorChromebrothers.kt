@@ -3337,6 +3337,14 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         // Idioma do filme: as instruções que o serviço acrescenta ao prompt (papéis, elementos) saem nele.
         planoDoEstudio.put("idioma", pedido.idioma)
         if (pedido.cortarOComeco) planoDoEstudio.put("cortar", true)
+        if (pedido.planosDaSequencia.size > 1) {
+            planoDoEstudio.put(
+                "planos",
+                org.json.JSONArray().apply {
+                    pedido.planosDaSequencia.forEach { (id, ms) -> put(org.json.JSONObject().put("id", id).put("ms", ms)) }
+                },
+            )
+        }
         if (pedido.idDaReceita.isNotBlank()) {
             // "Gerar de novo assim": a receita inteira do take (modelo, parâmetros, referências), ligada ao plano.
             val idDaReceita = pedido.idDaReceita

@@ -45,6 +45,8 @@ class GeradorDeRoteiroDoEstudio(
     private val aoCriarElemento: (ItemDoElenco) -> Result<String> = { Result.failure(IllegalStateException()) },
     /** Abrir o gerador de imagem com este prompt (o roteiro fecha antes). */
     private val aoGerarReferencia: (String) -> Unit = {},
+    /** Quanto o gerador faz numa geração: acima de 15 s, os planos vêm agrupados em sequências. */
+    private val duracaoMaximaS: Int = 15,
 ) {
     private var elementos: List<ElementoParaORoteiro> = elementosIniciais
     private val d = activity.resources.displayMetrics.density
@@ -310,6 +312,9 @@ class GeradorDeRoteiroDoEstudio(
         val total = planos.sumOf { it.duracaoS }
         texto(activity.getString(R.string.estudio_roteiro_resumo_dos_planos, planos.size, cenas.size, LinhaDoTempoDoEditorDeVideo.tempo(total * 1000L)))
         val manter = planos.indices.toMutableSet()
+        // Sequências (vários planos num vídeo): "⛓1", "⛓2"… na frente de cada plano do grupo.
+        val grupoDe = mutableMapOf<Int, Int>()
+        RoteiroDoEstudio.gruposDeSequencia(planos, duracaoMaximaS).forEachIndexed { g, idx -> idx.forEach { grupoDe[it] = g + 1 } }
         var cenaAtual: String? = null
         planos.forEachIndexed { k, pl ->
             if (pl.cena != cenaAtual) {
@@ -323,7 +328,7 @@ class GeradorDeRoteiroDoEstudio(
                 })
             }
             val item = TextView(activity).apply {
-                text = "${pl.duracaoS}s · " +
+                text = (grupoDe[k]?.let { "⛓$it · " } ?: "") + "${pl.duracaoS}s · " +
                     listOfNotNull(pl.ligacao?.let { "${it.emoji} ${it.rotulo}" }, pl.enquadramento?.rotulo)
                         .joinToString(" · ").let { if (it.isEmpty()) "" else "$it · " } +
                     pl.textoDoPlano(roteiro.idioma == "en")
@@ -416,7 +421,7 @@ class GeradorDeRoteiroDoEstudio(
         }
         situacao.text = activity.getString(R.string.estudio_roteiro_detalhando_cena, k + 1, cenas.size, cenas[k].titulo)
         val anterior = acumulados.lastOrNull()?.descricao
-        pedir(RoteiroDoEstudio.mensagensDosPlanos(roteiro, elementos, cenas, k, anterior)) { texto, erro ->
+        pedir(RoteiroDoEstudio.mensagensDosPlanos(roteiro, elementos, cenas, k, anterior, duracaoMaximaS)) { texto, erro ->
             if (erro != null) {
                 ocupado(false)
                 avisar(erro)

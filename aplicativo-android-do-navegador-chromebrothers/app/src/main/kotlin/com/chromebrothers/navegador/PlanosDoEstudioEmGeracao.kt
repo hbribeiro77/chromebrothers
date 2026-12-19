@@ -21,7 +21,22 @@ object PlanosDoEstudioEmGeracao {
      * [quadro]: o pedido é a imagem do quadro-chave do plano (não um take de vídeo).
      * [cortar]: continua e corta: o take chega aparado logo depois do corte.
      */
-    data class Destino(val projeto: String, val plano: String, val quadro: Boolean = false, val cortar: Boolean = false)
+    data class Destino(
+        val projeto: String,
+        val plano: String,
+        val quadro: Boolean = false,
+        val cortar: Boolean = false,
+        /** Sequência: os planos (id, duração planejada) que saem deste vídeo, na ordem; vazio = só [plano]. */
+        val planos: List<Pair<String, Long>> = emptyList(),
+    )
+
+    private fun planosDoJson(o: JSONObject): List<Pair<String, Long>> {
+        val a = o.optJSONArray("planos") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { i ->
+            val j = a.optJSONObject(i) ?: return@mapNotNull null
+            j.optString("id").takeIf { it.isNotBlank() }?.let { it to j.optLong("ms") }
+        }.takeIf { it.size > 1 }.orEmpty()
+    }
 
 
     interface Ouvinte {
@@ -33,6 +48,9 @@ object PlanosDoEstudioEmGeracao {
 
         /** Quadro-chave pronto (o arquivo já está na pasta de referências do projeto); true se o editor cuidou. */
         fun aoQuadroChavePronto(destino: Destino, ref: ReferenciaDoPlano): Boolean
+
+        /** Sequência pronta: um take (pedaço do mesmo vídeo) por plano; true se o editor cuidou. */
+        fun aoSequenciaPronta(destino: Destino, takes: List<Pair<String, TakeDoPlano>>): Boolean
     }
 
     private const val ARQUIVO = "planos-do-estudio-em-geracao.json"
@@ -53,20 +71,23 @@ object PlanosDoEstudioEmGeracao {
             val o = JSONObject(a.readText())
             o.keys().forEach { card ->
                 val d = o.optJSONObject(card) ?: return@forEach
-                porCard[card] = Destino(d.optString("projeto"), d.optString("plano"), d.optBoolean("quadro"), d.optBoolean("cortar"))
+                porCard[card] = Destino(d.optString("projeto"), d.optString("plano"), d.optBoolean("quadro"), d.optBoolean("cortar"), planosDoJson(d))
             }
         }
     }
 
     /** Planos do [projeto] com pedido em andamento. */
     fun gerando(projeto: String): Set<String> = synchronized(trava) {
-        porCard.values.filter { it.projeto == projeto }.mapTo(mutableSetOf()) { it.plano }
+        porCard.values.filter { it.projeto == projeto }.flatMapTo(mutableSetOf()) { d -> listOf(d.plano) + d.planos.map { it.first } }
     }
 
     /** Resposta do "gerar" ({"cards":[{id…}]}) + o `estudio` do pedido ({projeto, plano}). */
     fun lembrar(respostaJson: String, pedidoJson: String) {
         val estudio = runCatching { JSONObject(pedidoJson).optJSONObject("estudio") }.getOrNull() ?: return
-        val destino = Destino(estudio.optString("projeto"), estudio.optString("plano"), estudio.optBoolean("quadro"), estudio.optBoolean("cortar"))
+        val destino = Destino(
+            estudio.optString("projeto"), estudio.optString("plano"), estudio.optBoolean("quadro"), estudio.optBoolean("cortar"),
+            planosDoJson(estudio),
+        )
         if (!GravacaoDosProjetosDeVideoDoEstudio.aceito(destino.projeto) || destino.plano.isBlank()) return
         val ids = idsDosCards(respostaJson).ifEmpty { return }
         synchronized(trava) { ids.forEach { porCard[it] = destino } }
@@ -126,6 +147,10 @@ object PlanosDoEstudioEmGeracao {
     }
 
     private fun entregar(context: Context, destino: Destino, base: TakeDoPlano) {
+        if (destino.planos.size > 1) {
+            entregarSequencia(context, destino, base)
+            return
+        }
         val medido = medir(context, base)
         // Continua e corta: o começo (a continuação do anterior) fica fora; o take vale do corte em diante.
         val take = if (medido == null || !destino.cortar) medido else {
@@ -143,6 +168,40 @@ object PlanosDoEstudioEmGeracao {
                 val p = g.carregar(destino.projeto) ?: return@execute
                 val idDoClipe = java.util.UUID.randomUUID().toString().take(8)
                 val novo = EdicaoDosPlanosDoProjetoDeVideo.adicionarTake(p, destino.plano, take, idDoClipe) ?: return@execute
+                g.guardar(destino.projeto, novo, null)
+            }
+        }
+    }
+
+    /**
+     * Sequência: o vídeo longo é dividido perto das fronteiras planejadas (onde a imagem salta) e cada plano
+     * ganha um take com o seu pedaço. Onde não se acha o corte, vale o tempo planejado.
+     */
+    private fun entregarSequencia(context: Context, destino: Destino, base: TakeDoPlano) {
+        val medido = medir(context, base)
+        val takes = medido?.let { m ->
+            val comeco = if (!destino.cortar) 0L else
+                com.chromebrothers.navegador.regras.CorteNoComecoDoTake.inicio(DeteccaoDoCorteNoComecoDoVideo.achar(context, m.uri), m.duracaoMs)
+            val planejadas = com.chromebrothers.navegador.regras.SequenciasDePlanosDoEstudio
+                .fronteirasPlanejadas(destino.planos.map { it.second }, comeco, m.duracaoMs)
+            val achadas = DeteccaoDoCorteNoComecoDoVideo.acharPerto(context, m.uri, planejadas)
+            val fronteiras = planejadas.mapIndexed { i, t -> achadas.getOrNull(i) ?: t }
+            val pedacos = com.chromebrothers.navegador.regras.SequenciasDePlanosDoEstudio.pedacos(comeco, fronteiras, m.duracaoMs)
+            destino.planos.mapIndexedNotNull { k, (plano, _) ->
+                val (de, ate) = pedacos.getOrNull(k) ?: return@mapIndexedNotNull null
+                plano to m.copy(id = "${m.id}-${k + 1}", inicioMs = de, fimMs = if (k == destino.planos.lastIndex) 0L else ate)
+            }
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            ouvinte?.aoMudarPlanos()
+            if (takes.isNullOrEmpty()) return@post
+            if (ouvinte?.aoSequenciaPronta(destino, takes) == true) return@post
+            gravacaoEmFila.execute {
+                val g = gravacao ?: return@execute
+                val p = g.carregar(destino.projeto) ?: return@execute
+                val novo = EdicaoDosPlanosDoProjetoDeVideo.adicionarTakesDaSequencia(p, takes) {
+                    java.util.UUID.randomUUID().toString().take(8)
+                }
                 g.guardar(destino.projeto, novo, null)
             }
         }
@@ -216,6 +275,9 @@ object PlanosDoEstudioEmGeracao {
                 val j = JSONObject().put("projeto", d.projeto).put("plano", d.plano)
                 if (d.quadro) j.put("quadro", true)
                 if (d.cortar) j.put("cortar", true)
+                if (d.planos.isNotEmpty()) {
+                    j.put("planos", org.json.JSONArray().apply { d.planos.forEach { (id, ms) -> put(JSONObject().put("id", id).put("ms", ms)) } })
+                }
                 o.put(card, j)
             }
             arquivo to o.toString()

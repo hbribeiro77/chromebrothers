@@ -37,6 +37,8 @@ data class PlanoSugeridoPeloRoteiro(
     /** Como emenda no plano anterior (null = a IA não disse: fica o padrão). */
     val ligacao: LigacaoComOAnterior? = null,
     val enquadramento: EnquadramentoDoPlano? = null,
+    /** Número da sequência dentro da cena (planos com o mesmo número saem de um só vídeo); null = sozinho. */
+    val sequencia: Int? = null,
 ) {
     /** O que vai para a descrição do plano (e daí para o prompt do gerador). */
     val textoDoPlano get() = textoDoPlano(false)
@@ -208,6 +210,8 @@ object RoteiroDoEstudio {
         cenas: List<CenaDoRoteiro>,
         indice: Int,
         ultimoPlanoAnterior: String? = null,
+        /** Quanto o gerador faz numa geração: acima de 15 s, a IA agrupa planos em sequências. */
+        duracaoMaximaS: Int = 15,
     ): List<MensagemDeChat> {
         val cena = cenas[indice]
         val lingua = if (r.idioma == "en") "inglês" else "português"
@@ -249,9 +253,21 @@ object RoteiroDoEstudio {
                 "Varie os enquadramentos de propósito: abra a cena com um plano geral para situar, alterne médios " +
                     "e closes, use contraplano em diálogos e confrontos.",
             )
+            val sequencias = duracaoMaximaS > PLANO_MAXIMO_S
+            if (sequencias) {
+                appendLine()
+                appendLine(
+                    "O gerador de vídeo faz vídeos de até $duracaoMaximaS segundos, com vários planos e cortes dentro do " +
+                        "mesmo vídeo (assim personagens, roupa, luz e lugar ficam iguais). Junte planos seguidos do mesmo " +
+                        "lugar em SEQUENCIAS de até $duracaoMaximaS segundos somando as durações: numere as sequências " +
+                        "da cena (1, 2, 3…); planos com o mesmo número saem do mesmo vídeo. Comece uma sequência nova " +
+                        "quando o lugar mudar ou quando a soma passaria do limite.",
+                )
+            }
             appendLine()
             appendLine("Use exatamente este formato, um bloco por plano, sem nenhum outro texto:")
             appendLine("PLANO | <duração em segundos>")
+            if (sequencias) appendLine("SEQUENCIA: <número da sequência>")
             appendLine("LIGACAO: <angulo, acao, cortar, detalhe, nova ou continua>")
             appendLine("ENQUADRAMENTO: <geral, medio, close, contraplano, ombro, pov, cima ou baixo>")
             appendLine("PROMPT: <descrição do plano>")
@@ -308,6 +324,29 @@ object RoteiroDoEstudio {
         return cenas
     }
 
+    /**
+     * Grupos de planos seguidos que saem do mesmo vídeo: mesma cena e mesmo número de sequência, sem
+     * passar de [maximoS] (quem não cabe começa outro grupo). Índices em [planos]; grupos de um ficam de fora.
+     */
+    fun gruposDeSequencia(planos: List<PlanoSugeridoPeloRoteiro>, maximoS: Int): List<List<Int>> {
+        val grupos = mutableListOf<MutableList<Int>>()
+        var atual = mutableListOf<Int>()
+        var soma = 0
+        planos.forEachIndexed { i, pl ->
+            val ant = planos.getOrNull(i - 1)
+            val mesma = ant != null && pl.sequencia != null && ant.sequencia == pl.sequencia && ant.cena == pl.cena
+            if (!mesma || soma + pl.duracaoS > maximoS) {
+                grupos += atual
+                atual = mutableListOf()
+                soma = 0
+            }
+            atual += i
+            soma += pl.duracaoS
+        }
+        grupos += atual
+        return grupos.filter { it.size > 1 }
+    }
+
     /** "angulo", "Corte na ação", "outro ângulo"… → a ligação (null se não deu para entender). */
     fun lerLigacao(s: String): LigacaoComOAnterior? {
         val t = semAcento(s.lowercase())
@@ -348,6 +387,7 @@ object RoteiroDoEstudio {
         var campo: StringBuilder? = null
         var ligacao: LigacaoComOAnterior? = null
         var enquadramento: EnquadramentoDoPlano? = null
+        var sequencia: Int? = null
         fun fechar() {
             val d = duracao ?: return
             val p = prompt.toString().trim()
@@ -356,17 +396,19 @@ object RoteiroDoEstudio {
                 val semFala = f.isBlank() || f.lowercase().let { it in setOf("-", "—", "vazio", "(vazio)", "nenhuma", "(nenhuma)", "nenhum", "sem fala", "(sem fala)", "none", "n/a") }
                 planos += PlanoSugeridoPeloRoteiro(
                     p, d.coerceIn(PLANO_MINIMO_S, PLANO_MAXIMO_S), if (semFala) "" else f, cena, ligacao, enquadramento,
+                    sequencia,
                 )
             }
             duracao = null
             ligacao = null
             enquadramento = null
+            sequencia = null
             prompt.clear()
             fala.clear()
             campo = null
         }
         texto.lines().forEach { linha ->
-            val k = chaveDaLinha(linha, setOf("PLANO", "PROMPT", "FALA", "LIGACAO", "ENQUADRAMENTO"))
+            val k = chaveDaLinha(linha, setOf("PLANO", "PROMPT", "FALA", "LIGACAO", "ENQUADRAMENTO", "SEQUENCIA"))
             when (k?.first) {
                 "PLANO" -> {
                     fechar()
@@ -376,6 +418,7 @@ object RoteiroDoEstudio {
                 "FALA" -> if (duracao != null) { fala.append(k.second); campo = fala }
                 "LIGACAO" -> if (duracao != null) { ligacao = lerLigacao(k.second); campo = null }
                 "ENQUADRAMENTO" -> if (duracao != null) { enquadramento = lerEnquadramento(k.second); campo = null }
+                "SEQUENCIA" -> if (duracao != null) { sequencia = Regex("""\d+""").find(k.second)?.value?.toIntOrNull(); campo = null }
                 else -> {
                     val c = campo
                     if (c != null && linha.isNotBlank()) c.append(' ').append(limpar(linha))
