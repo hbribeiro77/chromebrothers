@@ -33,7 +33,8 @@ class GravacaoDaMidiaGeradaPeloHiggsfieldNaBibliotecaDoChromebrothers(
         synchronized(travaDaBibliotecaGerada) {
             val gravacao = GravacaoDaBibliotecaDeImagensCapturadasNoArmazenamentoDoAplicativo(context)
             val biblioteca = gravacao.carregar()
-            val item = gravacao.guardarQuadro(biblioteca, bytes, naGaleria = false) ?: return null
+            // Original, sem a redução para 1920 px das capturas de vídeo (um 4K gerado continua 4K).
+            val item = gravacao.guardarArquivoOriginal(biblioteca, bytes, naGaleria = false) ?: return null
             val pastaDaBiblioteca = File(context.filesDir, "biblioteca-de-imagens-capturadas")
             val caminho = File(pastaDaBiblioteca, item.nomeDoArquivo).absolutePath
             val refs = copiarReferencias(item.id, refsBytes)

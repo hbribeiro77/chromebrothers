@@ -1130,12 +1130,13 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         val card = cardsDeImagem.obter(idDoCard) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Card não encontrado.")
         val guardado = storyboards?.obter(card.idDaReceita) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Este card não é um storyboard.")
         val bytes = bytesDoCardDeImagem(card) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Não achei a imagem deste card.")
-        val original = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Não consegui abrir a imagem.")
-        val celulas = celulasDosStoryboards[card.id] ?: celulasDaImagem(
-            Bitmap.createScaledBitmap(original, (original.width / 4).coerceAtLeast(9), (original.height / 4).coerceAtLeast(9), true),
-        ).also { celulasDosStoryboards[card.id] = it }
-        val saida = original.copy(Bitmap.Config.ARGB_8888, true)
-        original.recycle()
+        // Já decodifica editável: uma imagem 4K só uma vez na memória.
+        val saida = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inMutable = true })
+            ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Não consegui abrir a imagem.")
+        val celulas = celulasDosStoryboards[card.id] ?: run {
+            val reduzido = Bitmap.createScaledBitmap(saida, (saida.width / 4).coerceAtLeast(9), (saida.height / 4).coerceAtLeast(9), true)
+            celulasDaImagem(reduzido).also { reduzido.recycle(); celulasDosStoryboards[card.id] = it }
+        }
         val canvas = android.graphics.Canvas(saida)
         val fundo = android.graphics.Paint().apply { color = android.graphics.Color.argb(185, 0, 0, 0) }
         val tinta = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }

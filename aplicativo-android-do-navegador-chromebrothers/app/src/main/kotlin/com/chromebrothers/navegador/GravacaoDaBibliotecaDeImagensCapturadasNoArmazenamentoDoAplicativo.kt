@@ -120,6 +120,49 @@ class GravacaoDaBibliotecaDeImagensCapturadasNoArmazenamentoDoAplicativo(
     }
 
     /**
+     * Imagem gerada (MCPs): grava os bytes como vieram, sem reduzir nem recodificar (um 4K continua 4K).
+     * JPEG, PNG e WebP ficam com a extensão certa; outro formato (ou bytes que não abrem) passa pelo
+     * [guardarQuadro].
+     */
+    fun guardarArquivoOriginal(
+        biblioteca: BibliotecaDeImagensCapturadasDoNavegador,
+        bytes: ByteArray,
+        naGaleria: Boolean,
+    ): ItemDaBibliotecaDeImagensCapturadas? {
+        val limites = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, limites)
+        val extensao = extensaoDaImagem(bytes)
+        if (limites.outWidth <= 0 || limites.outHeight <= 0 || extensao == null) {
+            return guardarQuadro(biblioteca, bytes, naGaleria)
+        }
+        val id = UUID.randomUUID().toString()
+        val nome = "quadro-$id.$extensao"
+        pasta.mkdirs()
+        val tmp = File(pasta, "$nome.tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(File(pasta, nome))) {
+            tmp.delete()
+            return null
+        }
+        val item = biblioteca.registrar(
+            id = id,
+            instante = System.currentTimeMillis(),
+            nomeDoArquivo = nome,
+            naGaleria = naGaleria,
+        )
+        gravar(biblioteca)
+        return item
+    }
+
+    /** Extensão pelos primeiros bytes (null = formato que não guardamos como veio). */
+    private fun extensaoDaImagem(b: ByteArray): String? = when {
+        b.size > 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> "jpg"
+        b.size > 8 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() && b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte() -> "png"
+        b.size > 12 && String(b, 0, 4, Charsets.US_ASCII) == "RIFF" && String(b, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
+        else -> null
+    }
+
+    /**
      * Imagem final do editor: grava no formato e tamanho escolhidos (sem a redução para
      * [LARGURA_DO_QUADRO] nem a recodificação em JPEG do [guardarQuadro]). Devolve o item e os bytes.
      */
