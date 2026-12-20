@@ -149,4 +149,37 @@ class TesteDoHtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao {
         assertTrue(h.contains("window.__chromebrothersImagemNoVisor = function"))
         assertTrue(h.contains(".card.em-exibicao"))
     }
+
+    @Test
+    fun abasAntesDoGerarComStoryboardQueUsaOPromptEVisorDoCard() {
+        val h = HtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao.html()
+        // Abas logo antes do botão Gerar; Imagem é a padrão; Ângulos "em breve".
+        val abas = h.indexOf("id=\"abasDoGerador\"")
+        assertTrue(abas > 0 && abas < h.indexOf("id=\"btnGerar\""))
+        assertTrue(h.contains("data-aba=\"imagem\" class=\"ativa\""))
+        assertTrue(h.contains("Ângulos<span class=\"breve\">em breve</span>"))
+        assertTrue(h.contains("var abaDoGerador = \"imagem\""))
+        assertFalse(h.contains("sbGeral"))
+        assertTrue(h.contains("id=\"sbVisor\" class=\"sb-camada\" hidden"))
+        assertFalse(h.contains("alert(") || h.contains("confirm("))
+        val gerar = h.substringAfter("function gerar()").substringBefore("if (!ta.value.trim())")
+        assertTrue(gerar.contains("gerarStoryboard()"))
+        val sb = h.substringAfter("function gerarStoryboard").substringBefore("function ehCardDeStoryboard")
+        assertTrue(sb.contains("resolucao: \"4k\""))
+        assertTrue(sb.contains("quantidade: 1"))
+        assertTrue(sb.contains("storyboard: { geral: ta.value, quadros: sbQuadros.slice() }"))
+        // A IA do chat divide a ideia; o resultado volta por callback.
+        assertTrue(h.contains("chromebrothers.dividirStoryboardGeracao(ta.value"))
+        assertTrue(h.contains("window.__chromebrothersStoryboardDividido = function"))
+        val limites = h.substringAfter("function aplicarLimites").substringBefore("function pintarDicaDasRefs")
+        assertTrue(limites.contains("storyboardAplicarLimites(r)"))
+        val pronto = h.substringAfter("function pintarCardPronto").substringBefore("function pintarCardSkeleton")
+        assertTrue(pronto.contains("ehCardDeStoryboard(c)") && pronto.contains("abrirVisorDoStoryboard(c)"))
+        val upscale = h.substringAfter("getElementById(\"sbvUpscale\").addEventListener").substringBefore("sbvConfirmarNao")
+        assertTrue(upscale.contains("gasta crédito"))
+        assertFalse(upscale.contains("sbvAcao(\"upscale\")"))
+        assertTrue(h.contains("chromebrothers.guardarFormularioDoGerador(\"storyboard\""))
+        assertFalse(TrechoDoStoryboardNoGeradorDeImagem.JS.contains("\$"))
+        assertFalse(TrechoDoStoryboardNoGeradorDeImagem.ABAS.contains("\$"))
+    }
 }

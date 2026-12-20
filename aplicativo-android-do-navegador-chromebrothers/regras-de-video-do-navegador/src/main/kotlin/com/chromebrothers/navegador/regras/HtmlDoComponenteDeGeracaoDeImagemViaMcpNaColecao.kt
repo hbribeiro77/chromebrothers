@@ -77,7 +77,8 @@ button:disabled { opacity: 0.5; }
 .plano-do-estudio span { flex: 1; }
 .plano-do-estudio button { min-height: 28px; padding: 2px 8px; }
 ${TrechoDosElementosNosGeradores.CSS}
-${TrechoDaLimpezaDasFalhasNosGeradores.CSS}</style>
+${TrechoDaLimpezaDasFalhasNosGeradores.CSS}
+${TrechoDoStoryboardNoGeradorDeImagem.CSS}</style>
 </head>
 <body>
 <main>
@@ -115,14 +116,14 @@ ${TrechoDosElementosNosGeradores.PREVIA}
 <option value="3:4">3:4</option>
 </select>
 </label>
-<label>Resolução
+<label id="campoResolucao">Resolução
 <select id="resolucao">
 <option value="1k" selected>1k</option>
 <option value="2k">2k</option>
 <option value="4k">4k</option>
 </select>
 </label>
-<label>Imagens (por MCP)
+<label id="campoQtd">Imagens (por MCP)
 <select id="qtd">
 <option value="1" selected>1</option>
 <option value="2">2</option>
@@ -135,11 +136,13 @@ ${TrechoDosElementosNosGeradores.PREVIA}
 <label id="linhaProjeto">Projeto
 <select id="selProjeto"></select>
 </label>
+${TrechoDoStoryboardNoGeradorDeImagem.ABAS}
 <button type="button" id="btnGerar" class="principal">Gerar imagem</button>
 <div id="status" role="status"></div>
 ${TrechoDaLimpezaDasFalhasNosGeradores.BLOCO}
 <div id="grade"></div>
 </main>
+${TrechoDoStoryboardNoGeradorDeImagem.BLOCO}
 <script>
 var MODELO_PADRAO = "nano_banana_2_1";
 /** Com mais de um MCP, os ids são de família (iguais em todos os MCPs marcados). */
@@ -171,6 +174,7 @@ function aplicarLimites(r) {
   LIMITE_REFS = Math.max(0, typeof r.limite === "number" ? r.limite : (MAX_IMAGENS + MAX_VIDEOS));
   document.getElementById("resumoDoModelo").textContent = r.resumo || "";
   atualizarContador();
+  storyboardAplicarLimites(r);
 }
 function pintarDicaDasRefs() {
   var el = document.getElementById("dicaRefs");
@@ -621,6 +625,7 @@ function pintarCardPronto(el, c) {
   el.appendChild(linhaDoCatalogo(c.fileUrl));
   var acoes = document.createElement("div");
   acoes.className = "acoes";
+  if (ehCardDeStoryboard(c)) acoes.appendChild(botao("▦ Storyboard", function () { abrirVisorDoStoryboard(c); }));
   acoes.appendChild(botao("Usar de novo", function () { usarDeNovo(c); }));
   // Tira só do gerador: a imagem continua na biblioteca.
   acoes.appendChild(botao("Remover", function () { removerCard(c.id); }));
@@ -892,6 +897,8 @@ function buscarReceitaPendente() {
 }
 window.__chromebrothersPreencherReceita = buscarReceitaPendente;
 function gerar() {
+  if (abaDoGerador === "storyboard") { gerarStoryboard(); return; }
+  if (abaDoGerador === "angulos") return;
   if (!ta.value.trim()) { mostrar("Escreva um prompt.", true); return; }
   var mcps = mcpsMarcados();
   if (mcps.length < 1) { mostrar("Marque pelo menos um MCP.", true); return; }
@@ -926,6 +933,7 @@ ${TrechoDosElementosNosGeradores.JS}
 ${TrechoDosModelosRecentesNosGeradores.JS}
 ${TrechoDoRascunhoNosGeradores.JS}
 ${TrechoDaLimpezaDasFalhasNosGeradores.JS}
+${TrechoDoStoryboardNoGeradorDeImagem.JS}
 pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });

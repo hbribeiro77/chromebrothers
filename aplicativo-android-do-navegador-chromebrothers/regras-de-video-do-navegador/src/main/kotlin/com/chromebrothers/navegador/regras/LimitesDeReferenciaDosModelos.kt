@@ -23,6 +23,8 @@ object LimitesDeReferenciaDosModelos {
         val audios: Int? = null,
         val duracaoDosVideos: Duracoes? = null,
         val duracaoDosAudios: Duracoes? = null,
+        /** Resoluções que o modelo aceita ("1k", "2k", "4k"...), em minúsculas; null = a lista não diz. */
+        val resolucoes: List<String>? = null,
     )
 
     /** Faixa já resolvida, em milissegundos (sem limite = 0 / [Long.MAX_VALUE]). */
@@ -52,6 +54,8 @@ object LimitesDeReferenciaDosModelos {
         val audios: Int = 0,
         val faixaDosVideos: Faixa = Faixa(),
         val faixaDosAudios: Faixa = Faixa(),
+        /** Resoluções aceitas por todos os MCPs marcados; null = algum não diz. */
+        val resolucoes: List<String>? = null,
     ) {
         val total: Int get() = imagens + videos + audios
     }
@@ -80,7 +84,12 @@ object LimitesDeReferenciaDosModelos {
     }
 
     fun camposJson(l: Limite?): String =
-        if (l == null) "" else camposJson(l.imagens, l.videos, l.audios, l.duracaoDosVideos, l.duracaoDosAudios)
+        if (l == null) "" else camposJson(l.imagens, l.videos, l.audios, l.duracaoDosVideos, l.duracaoDosAudios) + camposDeResolucao(l.resolucoes)
+
+    /** `,"resolucoes":["1k","4k"]` (vazio se não sabe). */
+    fun camposDeResolucao(resolucoes: List<String>?): String =
+        if (resolucoes.isNullOrEmpty()) "" else
+            ",\"resolucoes\":[" + resolucoes.joinToString(",") { "\"" + TextoJsonDoChat.escapar(it.trim().lowercase()) + "\"" } + "]"
 
     /** Lê os limites dos itens de uma lista da ponte de [mcp] (substitui o que havia desse MCP). */
     fun registrar(mcp: String, json: String) {
@@ -107,7 +116,10 @@ object LimitesDeReferenciaDosModelos {
     fun limiteDoTrecho(trecho: String): Limite? {
         fun n(chave: String) = Regex(""""$chave":(\d+)""").find(trecho)?.groupValues?.get(1)?.toIntOrNull()
         fun d(prefixo: String) = Duracoes(n("${prefixo}CadaMin"), n("${prefixo}CadaMax"), n("${prefixo}SomaMax")).takeUnless { it.vazia }
-        val l = Limite(n("maxImagens"), n("maxVideos"), n("maxAudios"), d("video"), d("audio"))
+        val resolucoes = Regex(""""resolucoes":\[([^\]]*)\]""").find(trecho)?.groupValues?.get(1)
+            ?.let { Regex(""""([^"]+)"""").findAll(it).map { m -> m.groupValues[1].trim().lowercase() }.toList() }
+            ?.takeIf { it.isNotEmpty() }
+        val l = Limite(n("maxImagens"), n("maxVideos"), n("maxAudios"), d("video"), d("audio"), resolucoes)
         return if (l == Limite(null, null)) null else l
     }
 
@@ -138,10 +150,13 @@ object LimitesDeReferenciaDosModelos {
             val padrao = faixaPadrao(mcp, modelo)
             padrao.com(l?.duracaoDosVideos) to padrao.com(l?.duracaoDosAudios)
         }
+        val listas = limites.map { it.second?.resolucoes }
+        val resolucoes = if (listas.any { it == null }) null else listas.filterNotNull().reduce { a, b -> a.filter { it in b } }
         return Efetivo(
             imagens,
             videos,
             audios,
+            resolucoes = resolucoes,
             faixaDosVideos = if (videos == 0) Faixa() else faixas.map { it.first }.reduce(Faixa::e),
             faixaDosAudios = if (audios == 0) Faixa() else faixas.map { it.second }.reduce(Faixa::e),
         )
@@ -238,11 +253,15 @@ object LimitesDeReferenciaDosModelos {
         }
         val videos = if (Regex("""\bvideo_references\b""").containsMatchIn(texto)) maximo("video_references") else null
         val audios = if (Regex("""\baudio_references\b""").containsMatchIn(texto)) maximo("audio_references") ?: 1 else null
+        val resolucoes = Regex(""""name"\s*:\s*"resolution"[^}]*?"options"\s*:\s*\[([^\]]*)\]""").find(texto)?.groupValues?.get(1)
+            ?.let { Regex(""""([^"]+)"""").findAll(it).map { m -> m.groupValues[1].trim().lowercase() }.toList() }
+            ?.takeIf { it.isNotEmpty() }
         // Só frases que falam de referência: a descrição também fala da duração do vídeo gerado.
         return Limite(
             imagens, videos, audios,
             duracoesNoTexto(texto, "video", exigir = "referenc"),
             duracoesNoTexto(texto, "audio", exigir = "referenc"),
+            resolucoes,
         )
     }
 

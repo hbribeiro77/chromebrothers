@@ -79,6 +79,7 @@ object ModelosDoSjinnLidosDaDocumentacao {
                 // Aceita sem dizer quantos: 1 (o seguro).
                 limiteDeAudios ?: 1,
                 duracaoDosVideos, duracaoDosAudios,
+                campos["resolution"]?.valores?.map { it.lowercase() }?.takeIf { it.isNotEmpty() },
             )
     }
 

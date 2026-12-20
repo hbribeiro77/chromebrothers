@@ -651,10 +651,12 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
                 }
                 val proporcao = aspectRatio.trim().ifBlank { if (imagem) "1:1" else "16:9" }
                 val resolucao = resolution.trim().lowercase().ifBlank { if (imagem) "1k" else "480p" }
+                // Upscale não tem proporção (a lista do Higgsfield traz `aspect_ratios: []`).
+                val semProporcao = modeloEfetivo.contains("upscale")
                 val params = JSONObject()
                     .put("model", modeloEfetivo)
                     .put("prompt", prompt)
-                    .put("aspect_ratio", proporcao)
+                if (!semProporcao) params.put("aspect_ratio", proporcao)
                 params.put("resolution", resolucao)
                 if (!imagem) {
                     params.put("duration", duracaoSegundos.coerceIn(2, 30))
@@ -664,7 +666,9 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
                 }
                 if (referencias.isNotEmpty()) {
                     val medias = JSONArray()
-                    val refs = referencias.take(4).filter { it.first.isNotEmpty() }
+                    // O limite de cada modelo já foi conferido antes (lido do catálogo); aqui só o teto do app.
+                    val refs = referencias.take(com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO)
+                        .filter { it.first.isNotEmpty() }
                     val roleVideo = if (refs.size <= 1) "start_image" else "image_references"
                     for ((bytes, nome) in refs) {
                         val mediaId = enviarReferenciaDeImagem(bytes, nome.ifBlank { "referencia.jpg" })

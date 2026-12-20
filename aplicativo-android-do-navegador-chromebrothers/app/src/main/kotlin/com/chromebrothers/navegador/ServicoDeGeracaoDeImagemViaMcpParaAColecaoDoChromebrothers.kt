@@ -25,6 +25,7 @@ import com.chromebrothers.navegador.regras.PedidoDeGeracaoDeImagemViaMcpNaColeca
 import com.chromebrothers.navegador.regras.PedidoDeGeracaoDeVideoViaMcpNaColecao
 import com.chromebrothers.navegador.regras.ReceitaDeGeracaoMcp
 import com.chromebrothers.navegador.regras.ReferenciaDeVideoNaGeracaoMcp
+import com.chromebrothers.navegador.regras.StoryboardNaGeracaoDeImagem
 import com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoDeVideoMcp
 import com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
 import com.chromebrothers.navegador.regras.ResultadoDoPedidoDeGeracaoDeImagemViaMcp
@@ -190,6 +191,12 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     /** Personagens/cenários citados por `@nome` nos prompts (definido pela Activity). */
     @Volatile var elementos: ElementosDeGeracaoGuardadosNoAparelho? = null
 
+    /** Storyboards 3×3 gerados (por receita). */
+    @Volatile var storyboards: StoryboardsGuardadosNoAparelho? = null
+
+    /** Lê um `content://` (card cuja imagem foi para a Galeria). */
+    @Volatile var abrirConteudo: (String) -> java.io.InputStream? = { null }
+
     /** Últimos modelos usados (topo da lista de modelos dos geradores). Definido pela Activity. */
     @Volatile var modelosRecentes: ModelosUsadosRecentementeGuardadosNoAparelho? = null
 
@@ -267,6 +274,8 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             .put("audioSomaMaxMs", ms(limite.faixaDosAudios.somaMaxMs))
             .put("resumo", if (tipo == ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO) "" else LimitesDeReferenciaDosModelos.resumo(limite, ehVideo))
             .put("excesso", excesso ?: "")
+            // Resoluções que todos os MCPs marcados aceitam neste modelo (ausente = algum não informa).
+            .apply { limite.resolucoes?.let { put("resolucoes", org.json.JSONArray(it)) } }
     }
 
     /** Vídeos/áudios do slot fora da duração que o modelo aceita (null se cabem). */
@@ -890,9 +899,239 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
      * Cada card evolui em thread própria; [aoCard] recebe `{ok, card}` a cada mudança (em qualquer thread).
      * Mesmo fluxo do vídeo: enviando → gerando → pronto / demorou / falhou.
      */
-    fun iniciarImagensPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String =
-        iniciarImagensComElementos(pedidoJson, aoCard, aoTerminarCard)
-            .also { lembrarModeloUsado(ReceitaDeGeracaoMcp.TIPO_IMAGEM, pedidoJson, it) }
+    fun iniciarImagensPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
+        val storyboard = storyboardDoPedido(pedidoJson)
+        if (storyboard is ResultadoDoStoryboard.Erro) return RespostaJsonDaPonteDeGeracaoMcp.erro(storyboard.mensagem)
+        val json = (storyboard as? ResultadoDoStoryboard.Ok)?.pedidoJson ?: pedidoJson
+        return iniciarImagensComElementos(json, aoCard, aoTerminarCard)
+            .also { lembrarModeloUsado(ReceitaDeGeracaoMcp.TIPO_IMAGEM, json, it) }
+            .also { resposta -> (storyboard as? ResultadoDoStoryboard.Ok)?.let { guardarStoryboardDosCards(resposta, it.guardado) } }
+    }
+
+    // ---------- Storyboard 3×3 ----------
+
+    private sealed class ResultadoDoStoryboard {
+        class Ok(val pedidoJson: String, val guardado: StoryboardNaGeracaoDeImagem.Guardado) : ResultadoDoStoryboard()
+        class Erro(val mensagem: String) : ResultadoDoStoryboard()
+    }
+
+    /** Pedido com `storyboard: {geral, quadros}`: monta o prompt da grade e força 4K. null = pedido comum. */
+    private fun storyboardDoPedido(pedidoJson: String): ResultadoDoStoryboard? {
+        val obj = runCatching { org.json.JSONObject(pedidoJson) }.getOrNull() ?: return null
+        val sb = obj.optJSONObject("storyboard") ?: return null
+        val quadros = sb.optJSONArray("quadros")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+        val pedido = StoryboardNaGeracaoDeImagem.Pedido(sb.optString("geral"), quadros)
+        StoryboardNaGeracaoDeImagem.validar(pedido)?.let { return ResultadoDoStoryboard.Erro(it) }
+        val proporcao = obj.optString("proporcao").ifBlank { "16:9" }
+        val prompt = StoryboardNaGeracaoDeImagem.prompt(pedido, proporcao)
+        if (prompt.length > GeracaoDeImagemEVideoPeloHiggsfieldNoChat.LIMITE_DO_PROMPT) {
+            return ResultadoDoStoryboard.Erro("Os textos somados passaram do limite do prompt: encurte alguns quadros.")
+        }
+        obj.put("prompt", prompt)
+        obj.put("resolucao", StoryboardNaGeracaoDeImagem.RESOLUCAO)
+        val guardado = StoryboardNaGeracaoDeImagem.Guardado(pedido.geral.trim(), pedido.quadrosCompletos, emptyList(), proporcao)
+        return ResultadoDoStoryboard.Ok(obj.toString(), guardado)
+    }
+
+    private fun guardarStoryboardDosCards(resposta: String, guardado: StoryboardNaGeracaoDeImagem.Guardado) {
+        val repo = storyboards ?: return
+        val cards = runCatching { org.json.JSONObject(resposta).optJSONArray("cards") }.getOrNull() ?: return
+        (0 until cards.length()).mapNotNull { cards.optJSONObject(it)?.optString("idDaReceita")?.takeIf { id -> id.isNotBlank() } }
+            .distinct().forEach { repo.guardar(it, guardado) }
+    }
+
+    fun ehStoryboard(idDaReceita: String): Boolean = storyboards?.existe(idDaReceita.trim()) == true
+
+    /** Bytes da imagem pronta de um card de imagem (arquivo ou `content://`). */
+    private fun bytesDoCardDeImagem(card: CardDoPedidoDeVideoViaMcp): ByteArray? =
+        if (card.fileUrl.startsWith("content:", ignoreCase = true)) {
+            runCatching { abrirConteudo(card.fileUrl)?.use { it.readBytes() } }.getOrNull()
+        } else {
+            arquivoDeFileUrl(card.fileUrl)?.takeIf { it.isFile }?.let { runCatching { it.readBytes() }.getOrNull() }
+        }
+
+    /** Quadros detectados por card (frações da imagem), para o recorte em resolução cheia. */
+    private val celulasDosStoryboards = java.util.concurrent.ConcurrentHashMap<String, List<StoryboardNaGeracaoDeImagem.Celula>>()
+
+    /** Acha as bordas da grade numa versão reduzida da imagem. */
+    private fun celulasDaImagem(bitmap: Bitmap): List<StoryboardNaGeracaoDeImagem.Celula> {
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        fun luz(c: Int) = (0.299 * ((c shr 16) and 0xFF) + 0.587 * ((c shr 8) and 0xFF) + 0.114 * (c and 0xFF)) / 255.0
+        fun perfil(n: Int, m: Int, px: (i: Int, j: Int) -> Int): DoubleArray {
+            val brilhos = DoubleArray(n)
+            val desvios = DoubleArray(n)
+            for (i in 0 until n) {
+                var soma = 0.0
+                var soma2 = 0.0
+                var k = 0
+                var j = 0
+                while (j < m) {
+                    val v = luz(px(i, j)); soma += v; soma2 += v * v; k++; j += 2
+                }
+                val media = soma / k
+                brilhos[i] = media
+                desvios[i] = kotlin.math.sqrt((soma2 / k - media * media).coerceAtLeast(0.0))
+            }
+            return StoryboardNaGeracaoDeImagem.perfil(brilhos, desvios)
+        }
+        val bx = StoryboardNaGeracaoDeImagem.bordas(perfil(w, h) { x, y -> pixels[y * w + x] })
+        val by = StoryboardNaGeracaoDeImagem.bordas(perfil(h, w) { y, x -> pixels[y * w + x] })
+        return StoryboardNaGeracaoDeImagem.celulas(w, h, bx, by)
+    }
+
+    /**
+     * Abre o storyboard de um card pronto: imagem reduzida (data URL), os 9 quadros detectados e os textos.
+     * Bloqueante (decodifica a imagem): fora da thread principal.
+     */
+    fun abrirStoryboard(idDoCard: String): String {
+        val card = cardsDeImagem.obter(idDoCard) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Card não encontrado.")
+        val guardado = storyboards?.obter(card.idDaReceita) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Este card não é um storyboard.")
+        val bytes = bytesDoCardDeImagem(card) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Não achei a imagem deste card (foi apagada?).")
+        val limites = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, limites)
+        var amostra = 1
+        while (maxOf(limites.outWidth, limites.outHeight) / (amostra * 2) >= 1600) amostra *= 2
+        val reduzido = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = amostra })
+            ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Não consegui abrir a imagem.")
+        val celulas = celulasDaImagem(reduzido)
+        celulasDosStoryboards[card.id] = celulas
+        val jpeg = ByteArrayOutputStream().use { reduzido.compress(Bitmap.CompressFormat.JPEG, 85, it); it.toByteArray() }
+        reduzido.recycle()
+        val arr = org.json.JSONArray()
+        celulas.forEach { c -> arr.put(org.json.JSONObject().put("x", c.x).put("y", c.y).put("w", c.w).put("h", c.h)) }
+        return org.json.JSONObject().put("ok", true)
+            .put("imagem", "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP))
+            .put("largura", limites.outWidth).put("altura", limites.outHeight)
+            .put("celulas", arr)
+            .put("geral", guardado.geral)
+            .put("proporcao", guardado.proporcao)
+            .put("quadros", org.json.JSONArray(guardado.quadros))
+            .put("legendas", org.json.JSONArray((0 until StoryboardNaGeracaoDeImagem.QUADROS).map { guardado.legenda(it) }))
+            .put("upscaleNoHiggsfield", sessao.temSessao())
+            .toString()
+    }
+
+    fun salvarLegendasDoStoryboard(idDoCard: String, legendasJson: String): String {
+        val card = cardsDeImagem.obter(idDoCard) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Card não encontrado.")
+        val legendas = runCatching { org.json.JSONArray(legendasJson) }.getOrNull()
+            ?.let { a -> (0 until a.length()).map { a.optString(it) } }
+            ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Legendas inválidas.")
+        val ok = storyboards?.salvarLegendas(card.idDaReceita, legendas) == true
+        return if (ok) """{"ok":true}""" else RespostaJsonDaPonteDeGeracaoMcp.erro("Não consegui salvar as legendas.")
+    }
+
+    /** O quadro [indice] (0..8) em resolução cheia, como JPEG. */
+    private fun recorteDoQuadro(card: CardDoPedidoDeVideoViaMcp, indice: Int): ByteArray? {
+        val bytes = bytesDoCardDeImagem(card) ?: return null
+        val celulas = celulasDosStoryboards[card.id] ?: run {
+            val reduzido = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 4 }) ?: return null
+            celulasDaImagem(reduzido).also { reduzido.recycle(); celulasDosStoryboards[card.id] = it }
+        }
+        val c = celulas.getOrNull(indice) ?: return null
+        @Suppress("DEPRECATION")
+        val decodificador = android.graphics.BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false) ?: return null
+        return try {
+            val w = decodificador.width
+            val h = decodificador.height
+            val r = android.graphics.Rect(
+                (c.x * w).toInt(), (c.y * h).toInt(),
+                ((c.x + c.w) * w).toInt().coerceAtMost(w), ((c.y + c.h) * h).toInt().coerceAtMost(h),
+            )
+            val quadro = decodificador.decodeRegion(r, null) ?: return null
+            ByteArrayOutputStream().use { quadro.compress(Bitmap.CompressFormat.JPEG, 95, it); quadro.recycle(); it.toByteArray() }
+        } finally {
+            decodificador.recycle()
+        }
+    }
+
+    /**
+     * Ação num quadro do storyboard: `referencia` (vai para as referências do gerador de imagem),
+     * `biblioteca` (salva o quadro), `upscale` (Higgsfield Bytedance Image Upscale em 4K; gasta crédito).
+     */
+    fun acaoNoQuadroDoStoryboard(
+        idDoCard: String,
+        indice: Int,
+        acao: String,
+        aoCard: (String) -> Unit,
+        aoTerminarCard: () -> Unit,
+    ): String {
+        val card = cardsDeImagem.obter(idDoCard) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Card não encontrado.")
+        val guardado = storyboards?.obter(card.idDaReceita) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Este card não é um storyboard.")
+        val bytes = recorteDoQuadro(card, indice) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Não consegui recortar o quadro.")
+        val nome = "storyboard-quadro-${indice + 1}.jpg"
+        val texto = guardado.legenda(indice).ifBlank { guardado.geral }
+        return when (acao) {
+            "referencia" -> adicionarReferencia(ReceitaDeGeracaoMcp.TIPO_IMAGEM, bytes, nome, "image/jpeg")
+            "biblioteca" -> {
+                val salvo = gravacao.guardarImagemComMetadados(bytes, texto.ifBlank { "Quadro ${indice + 1} do storyboard" }, card.mcp, card.modelo)
+                if (salvo == null) RespostaJsonDaPonteDeGeracaoMcp.erro("Não consegui salvar o quadro.")
+                else """{"ok":true,"mensagem":"Quadro ${indice + 1} salvo na biblioteca."}"""
+            }
+            "upscale" -> {
+                if (!sessao.temSessao()) return RespostaJsonDaPonteDeGeracaoMcp.erro(GeracaoDeImagemEVideoPeloHiggsfieldNoChat.SEM_SESSAO)
+                val pedido = org.json.JSONObject()
+                    .put("mcps", org.json.JSONArray(listOf(PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_HIGGSFIELD)))
+                    .put("mcp", PedidoDeGeracaoDeImagemViaMcpNaColecao.MCP_HIGGSFIELD)
+                    .put("prompt", "Upscale this image to 4K, keeping every detail." + if (texto.isBlank()) "" else " ($texto)")
+                    .put("modelo", MODELO_DE_UPSCALE)
+                    .put("quantidade", 1)
+                    .put("temReferencia", true)
+                    .put("proporcao", "1:1")
+                    .put("resolucao", "4k")
+                    .toString()
+                iniciarImagens(pedido, aoCard, aoTerminarCard, refsFixas = listOf(Referencia(bytes, nome, "image/jpeg")), receitaExistente = null)
+            }
+            else -> RespostaJsonDaPonteDeGeracaoMcp.erro("Ação desconhecida: $acao")
+        }
+    }
+
+    /** A imagem inteira com a legenda de cada quadro desenhada embaixo dele; salva na biblioteca. */
+    fun exportarStoryboardComTextos(idDoCard: String): String {
+        val card = cardsDeImagem.obter(idDoCard) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Card não encontrado.")
+        val guardado = storyboards?.obter(card.idDaReceita) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Este card não é um storyboard.")
+        val bytes = bytesDoCardDeImagem(card) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Não achei a imagem deste card.")
+        val original = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Não consegui abrir a imagem.")
+        val celulas = celulasDosStoryboards[card.id] ?: celulasDaImagem(
+            Bitmap.createScaledBitmap(original, (original.width / 4).coerceAtLeast(9), (original.height / 4).coerceAtLeast(9), true),
+        ).also { celulasDosStoryboards[card.id] = it }
+        val saida = original.copy(Bitmap.Config.ARGB_8888, true)
+        original.recycle()
+        val canvas = android.graphics.Canvas(saida)
+        val fundo = android.graphics.Paint().apply { color = android.graphics.Color.argb(185, 0, 0, 0) }
+        val tinta = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }
+        celulas.forEachIndexed { i, c ->
+            val legenda = guardado.legenda(i).trim()
+            val x = (c.x * saida.width).toFloat()
+            val y = (c.y * saida.height).toFloat()
+            val w = (c.w * saida.width).toInt()
+            val h = (c.h * saida.height).toFloat()
+            tinta.textSize = (w / 26f).coerceAtLeast(14f)
+            val texto = "${i + 1}" + if (legenda.isEmpty()) "" else "  $legenda"
+            val margem = tinta.textSize * 0.6f
+            @Suppress("DEPRECATION")
+            val layout = android.text.StaticLayout(
+                texto, tinta, (w - 2 * margem).toInt().coerceAtLeast(1), android.text.Layout.Alignment.ALIGN_NORMAL, 1.05f, 0f, false,
+            )
+            val linhas = minOf(layout.lineCount, 4)
+            val alturaDoTexto = layout.getLineBottom(linhas - 1).toFloat()
+            val topo = y + h - alturaDoTexto - 2 * margem
+            canvas.drawRect(x, topo, x + w, y + h, fundo)
+            canvas.save()
+            canvas.translate(x + margem, topo + margem)
+            canvas.clipRect(0f, 0f, w.toFloat(), alturaDoTexto)
+            layout.draw(canvas)
+            canvas.restore()
+        }
+        val jpeg = ByteArrayOutputStream().use { saida.compress(Bitmap.CompressFormat.JPEG, 92, it); it.toByteArray() }
+        saida.recycle()
+        val salvo = gravacao.guardarImagemComMetadados(jpeg, "Storyboard com textos: ${guardado.geral}".trim(), card.mcp, card.modelo)
+            ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Não consegui salvar a imagem com textos.")
+        return org.json.JSONObject().put("ok", true).put("mensagem", "Storyboard com textos salvo na biblioteca.")
+            .put("fileUrl", RespostaJsonDaPonteDeGeracaoMcp.fileUrlDeCaminho(salvo.caminhoArquivo)).toString()
+    }
 
     private fun iniciarImagensComElementos(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
         val comElementos = aplicarElementos(ReceitaDeGeracaoMcp.TIPO_IMAGEM, pedidoJson)
@@ -2236,6 +2475,9 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             PedidoDeGeracaoDeVideoViaMcpNaColecao.MCP_HIGGSFIELD,
             PedidoDeGeracaoDeVideoViaMcpNaColecao.MCP_MAGNIFIC,
         )
+
+        /** Upscaler de imagem do Higgsfield (uma imagem de referência, resolução 2k/4k). */
+        const val MODELO_DE_UPSCALE = "bytedance_image_upscale"
 
         fun mimeDoAudio(nome: String): String = when (nome.substringAfterLast('.', "").lowercase()) {
             "m4a", "aac", "mp4" -> "audio/mp4"

@@ -619,6 +619,8 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             pastaDosRascunhos = File(filesDir, "rascunhos-dos-geradores"),
         ).also {
             it.elementos = ElementosDeGeracaoGuardadosNoAparelho(filesDir)
+            it.storyboards = StoryboardsGuardadosNoAparelho(File(filesDir, "storyboards"))
+            it.abrirConteudo = { uriTexto -> runCatching { contentResolver.openInputStream(Uri.parse(uriTexto)) }.getOrNull() }
             it.modelosRecentes = ModelosUsadosRecentementeGuardadosNoAparelho(this)
             // As referências que estavam nos geradores voltam; vídeos de referência que ninguém usa saem.
             val emUso = it.restaurarRascunhos()

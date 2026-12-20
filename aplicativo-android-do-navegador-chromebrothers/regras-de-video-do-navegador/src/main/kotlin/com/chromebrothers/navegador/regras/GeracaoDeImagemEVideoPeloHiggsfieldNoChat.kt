@@ -107,7 +107,7 @@ object GeracaoDeImagemEVideoPeloHiggsfieldNoChat {
         val id = resolverModeloImagem(modelo)
         return when {
             id.startsWith("nano_banana_2") || id == "gpt_image_2_6" || id == "gpt_image_2_6_flare" ||
-                id == "gpt_image_2_5" ->
+                id == "gpt_image_2_5" || id.contains("upscale") || id.contains("angles") ->
                 "image_references"
             else -> "image"
         }

@@ -527,6 +527,96 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
             return servico.jsonDasReferencias(tipoDasReferencias())
         }
 
+        /** O card (pela receita) é um storyboard 3×3? `{ok, storyboard}`. */
+        @JavascriptInterface
+        fun ehStoryboardGeracao(idDaReceita: String?): String =
+            """{"ok":true,"storyboard":${servicoDeGeracaoDeImagemViaMcp?.ehStoryboard(idDaReceita.orEmpty()) == true}}"""
+
+        @JavascriptInterface
+        fun abrirStoryboardGeracao(idDoCard: String?): String {
+            val servico = servicoDeGeracaoDeImagemViaMcp
+                ?: return com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+            return try {
+                servico.abrirStoryboard(idDoCard.orEmpty())
+            } catch (e: Throwable) {
+                com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro(e.message ?: "Não consegui abrir o storyboard.")
+            }
+        }
+
+        @JavascriptInterface
+        fun salvarLegendasStoryboard(idDoCard: String?, legendasJson: String?): String =
+            servicoDeGeracaoDeImagemViaMcp?.salvarLegendasDoStoryboard(idDoCard.orEmpty(), legendasJson.orEmpty())
+                ?: com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+
+        /** `referencia`, `biblioteca` ou `upscale` (este gasta crédito; o HTML confirma antes). */
+        @JavascriptInterface
+        fun acaoNoQuadroStoryboard(idDoCard: String?, indice: String?, acao: String?): String {
+            val respostas = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+            val servico = servicoDeGeracaoDeImagemViaMcp ?: return respostas.erro("Geração ainda não está pronta.")
+            val i = indice?.trim()?.toIntOrNull()?.takeIf { it in 0 until 9 } ?: return respostas.erro("Quadro inválido.")
+            return try {
+                servico.acaoNoQuadroDoStoryboard(
+                    idDoCard.orEmpty(), i, acao.orEmpty().trim(),
+                    aoCard = { json -> entregarGeracaoMcpAoHtml(json) },
+                    aoTerminarCard = { activity.runOnUiThread { aoTerminarGeracaoDeImagemViaMcp?.invoke() } },
+                )
+            } catch (e: Throwable) {
+                respostas.erro(e.message ?: "Não consegui fazer isso com o quadro.")
+            }
+        }
+
+        /**
+         * "Dividir em 9 quadros": a IA do chat (chave e modelo do chat, OpenRouter) escreve o que acontece em cada
+         * quadro. Devolve logo `{ok}`; o resultado chega em `window.__chromebrothersStoryboardDividido`.
+         */
+        @JavascriptInterface
+        fun dividirStoryboardGeracao(ideia: String?, proporcao: String?): String {
+            val respostas = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+            val texto = ideia.orEmpty().trim()
+            if (texto.isEmpty()) return respostas.erro("Escreva a ideia no prompt antes de dividir.")
+            val chave = CofreDaChaveDaOpenRouter(activity).ler()
+            if (chave.isBlank()) return respostas.erro("Falta a chave da OpenRouter: configure no chat.")
+            val modelo = PreferenciasVisuaisEDeNavegacaoDoChromebrothers(activity).modeloDoChatNoModoConversa
+            val (sistema, usuario) = com.chromebrothers.navegador.regras.StoryboardNaGeracaoDeImagem
+                .mensagensParaDividir(texto, proporcao.orEmpty().ifBlank { "16:9" })
+            activity.runOnUiThread {
+                var ultimo = ""
+                clienteDaDivisaoDoStoryboard.enviar(
+                    chave = chave,
+                    modelo = modelo,
+                    mensagens = listOf(
+                        com.chromebrothers.navegador.regras.MensagemDeChat("system", sistema),
+                        com.chromebrothers.navegador.regras.MensagemDeChat("user", usuario),
+                    ),
+                    aoTrecho = { ultimo = it },
+                    aoTerminar = { fim ->
+                        val quadros = com.chromebrothers.navegador.regras.StoryboardNaGeracaoDeImagem.lerDivisao(ultimo)
+                        val json = when {
+                            fim.erro != null -> respostas.erro(fim.erro ?: "A IA não respondeu.")
+                            quadros == null -> respostas.erro("A IA não devolveu os 9 quadros. Tente de novo.")
+                            else -> org.json.JSONObject().put("ok", true).put("quadros", org.json.JSONArray(quadros)).toString()
+                        }
+                        executarNaPaginaDaColecao(
+                            "window.__chromebrothersStoryboardDividido && window.__chromebrothersStoryboardDividido(" +
+                                org.json.JSONObject.quote(json) + ")",
+                        )
+                    },
+                )
+            }
+            return org.json.JSONObject().put("ok", true).put("modelo", modelo).toString()
+        }
+
+        @JavascriptInterface
+        fun exportarStoryboardComTextos(idDoCard: String?): String {
+            val servico = servicoDeGeracaoDeImagemViaMcp
+                ?: return com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+            return try {
+                servico.exportarStoryboardComTextos(idDoCard.orEmpty())
+            } catch (e: Throwable) {
+                com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro(e.message ?: "Não consegui exportar.")
+            }
+        }
+
         @JavascriptInterface
         fun gerarImagensMcp(pedidoJson: String?): String {
             val respostas = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
@@ -1352,6 +1442,9 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
     fun pedirParaPreencherReceita() {
         executarNaPaginaDaColecao("window.__chromebrothersPreencherReceita && window.__chromebrothersPreencherReceita()")
     }
+
+    /** IA que divide a ideia do storyboard em 9 quadros (uma chamada por vez). */
+    private val clienteDaDivisaoDoStoryboard by lazy { ClienteDeChatDaOpenRouter() }
 
     private fun executarNaPaginaDaColecao(script: String) {
         activity.runOnUiThread {
