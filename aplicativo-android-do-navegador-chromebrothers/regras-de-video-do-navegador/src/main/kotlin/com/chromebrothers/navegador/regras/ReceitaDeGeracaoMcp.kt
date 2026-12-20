@@ -16,6 +16,7 @@ data class RefDaReceitaDeGeracaoMcp(
     val papel: String = "",
 ) {
     val ehVideo: Boolean get() = tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO
+    val ehAudio: Boolean get() = tipo == ReceitaDeGeracaoMcp.TIPO_AUDIO
     val nomeDoArquivo: String get() = "$hash.$extensao"
     val nomeDoQuadro: String get() = if (hashDoQuadro.isBlank()) "" else "$hashDoQuadro.jpg"
 }
@@ -32,6 +33,9 @@ data class ReceitaDeGeracaoMcp(
     companion object {
         const val TIPO_IMAGEM = "imagem"
         const val TIPO_VIDEO = "video"
+
+        /** Só como tipo de referência (áudio de referência do gerador de vídeo). */
+        const val TIPO_AUDIO = "audio"
 
         fun paraJson(r: ReceitaDeGeracaoMcp): String {
             val refs = r.refs.joinToString(",") { ref ->

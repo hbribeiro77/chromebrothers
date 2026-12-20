@@ -2053,7 +2053,7 @@ class EditorDeVideoDoEstudio(
         val idDaReceita = t.idDaReceita.ifBlank { registro?.receita.orEmpty() }
         val receita = idDaReceita.takeIf { it.isNotBlank() }?.let { guardadas.obter(it) }
         if (receita != null) {
-            receita.refs.mapNotNull { r ->
+            receita.refs.filterNot { it.ehAudio }.mapNotNull { r ->
                 val arquivo = (if (r.ehVideo) guardadas.arquivoDaRef(r.nomeDoQuadro) else guardadas.arquivoDaRef(r.nomeDoArquivo))
                     ?: return@mapNotNull null
                 RefDoTake(arquivo, r.ehVideo, r.nome.ifBlank { arquivo.name }, com.chromebrothers.navegador.regras.PapelDaReferencia.de(r.papel))

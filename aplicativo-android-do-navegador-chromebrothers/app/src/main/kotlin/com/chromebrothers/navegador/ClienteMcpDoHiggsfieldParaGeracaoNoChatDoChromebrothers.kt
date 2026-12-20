@@ -290,8 +290,9 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
     fun enviarReferenciasDeVideo(
         referencias: List<Pair<ByteArray, String>>,
         videos: List<File> = emptyList(),
+        audios: List<File> = emptyList(),
     ): ResultadoDoUploadDeReferenciasHiggsfield {
-        if (referencias.isEmpty() && videos.isEmpty()) return ResultadoDoUploadDeReferenciasHiggsfield.Ok(emptyList())
+        if (referencias.isEmpty() && videos.isEmpty() && audios.isEmpty()) return ResultadoDoUploadDeReferenciasHiggsfield.Ok(emptyList())
         if (!sessao.temSessao()) {
             return ResultadoDoUploadDeReferenciasHiggsfield.Erro(
                 com.chromebrothers.navegador.regras.GeracaoDeImagemEVideoPeloHiggsfieldNoChat.SEM_SESSAO,
@@ -301,10 +302,12 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
             synchronized(travaMcp) {
                 garantirSessaoMcp()
                 val ids = mutableListOf<Pair<String, String>>()
-                val lista = referencias.take(4).filter { it.first.isNotEmpty() }
+                // O limite de cada modelo já foi conferido antes (lido do catálogo); aqui só o teto do app.
+                val lista = referencias.take(com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO)
+                    .filter { it.first.isNotEmpty() }
                 // 1 ref → start_image (i2v); 2+ → só image_references (Wan 3 não aceita misturar).
-                // Com vídeo junto também é modo referência: start_image não se mistura com *_references.
-                val roleUnica = if (lista.size <= 1 && videos.isEmpty()) "start_image" else "image_references"
+                // Com vídeo/áudio junto também é modo referência: start_image não se mistura com *_references.
+                val roleUnica = if (lista.size <= 1 && videos.isEmpty() && audios.isEmpty()) "start_image" else "image_references"
                 for ((bytes, nome) in lista) {
                     val mediaId = enviarReferenciaDeImagem(bytes, nome.ifBlank { "referencia.jpg" })
                         ?: return ResultadoDoUploadDeReferenciasHiggsfield.Erro(
@@ -322,6 +325,18 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
                         "Não consegui enviar o vídeo de referência ao Higgsfield.",
                     )
                     ids += mediaId to "video_references"
+                }
+                for (audio in audios) {
+                    val tipo = ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers.mimeDoAudio(audio.name)
+                    val mediaId = enviarMidia(
+                        corpo = audio.asRequestBody(tipo.toMediaType()),
+                        nome = audio.name,
+                        contentType = tipo,
+                        tipo = "audio",
+                    ) ?: return ResultadoDoUploadDeReferenciasHiggsfield.Erro(
+                        "Não consegui enviar o áudio de referência ao Higgsfield.",
+                    )
+                    ids += mediaId to "audio_references"
                 }
                 ResultadoDoUploadDeReferenciasHiggsfield.Ok(ids)
             }
@@ -416,6 +431,7 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
             pagina++
         }
         if (paginas.isEmpty()) error(mensagemSemCatalogo)
+        DiagnosticoDasListasDeModelos.gravar("higgsfield-$tipo", paginas.joinToString("\n\n===== próxima página =====\n\n"))
         // As páginas brutas dizem quais modelos aceitam vídeo de referência (o mesclado perde isso).
         if (tipo == "video") {
             com.chromebrothers.navegador.regras.ReferenciaDeVideoNaGeracaoMcp.registrarCatalogoDoHiggsfield(paginas)
@@ -748,7 +764,13 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
             registrarDiag("PUT referencia ($tipo) HTTP ${resp.code} body=$corpoPut")
             resp.isSuccessful
         }
-        if (!putOk) error(if (tipo == "video") "Falha no envio do vídeo de referência." else "Falha no PUT da imagem de referência.")
+        if (!putOk) error(
+            when (tipo) {
+                "video" -> "Falha no envio do vídeo de referência."
+                "audio" -> "Falha no envio do áudio de referência."
+                else -> "Falha no PUT da imagem de referência."
+            },
+        )
         val confirmArgs = JSONObject()
             .put("type", tipo)
             .put("media_id", mediaId)

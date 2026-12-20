@@ -63,7 +63,7 @@ class ReceitasDeGeracaoMcpGuardadasNoAparelho(context: Context) {
      * Usado quando o card fica pronto depois (ex.: "Verificar") e as refs já não estão em memória.
      */
     fun refsParaMetadadosDaBiblioteca(receita: ReceitaDeGeracaoMcp): List<Pair<ByteArray, String>> =
-        receita.refs.mapNotNull { ref ->
+        receita.refs.filterNot { it.ehAudio }.mapNotNull { ref ->
             val nome = if (ref.ehVideo) ref.nomeDoQuadro else ref.nomeDoArquivo
             val arquivo = arquivoDaRef(nome) ?: return@mapNotNull null
             runCatching { arquivo.readBytes() }.getOrNull()?.let { it to (if (ref.ehVideo) "quadro.jpg" else ref.nome) }
@@ -73,12 +73,13 @@ class ReceitasDeGeracaoMcpGuardadasNoAparelho(context: Context) {
         val video = ref.video
         if (video != null) {
             if (!video.isFile) return null
+            val ehAudio = ref.mime.startsWith("audio/")
             val hash = video.inputStream().use { sha256(it) }
-            val ext = ReceitaDeGeracaoMcp.extensaoSegura(video.extension.ifBlank { "mp4" })
+            val ext = ReceitaDeGeracaoMcp.extensaoSegura(video.extension.ifBlank { if (ehAudio) "mp3" else "mp4" })
             copiarSeAusente("$hash.$ext") { saida -> video.inputStream().use { it.copyTo(saida) } }
-            val hashDoQuadro = if (ref.bytes.isNotEmpty()) guardarBytes(ref.bytes, "jpg") else ""
+            val hashDoQuadro = if (ref.bytes.isNotEmpty() && !ehAudio) guardarBytes(ref.bytes, "jpg") else ""
             RefDaReceitaDeGeracaoMcp(
-                tipo = ReceitaDeGeracaoMcp.TIPO_VIDEO,
+                tipo = if (ehAudio) ReceitaDeGeracaoMcp.TIPO_AUDIO else ReceitaDeGeracaoMcp.TIPO_VIDEO,
                 nome = ref.nome,
                 hash = hash,
                 extensao = ext,

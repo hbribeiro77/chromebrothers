@@ -53,6 +53,7 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
         duracaoSegundos: Int = 5,
         referenciasLocais: List<Pair<ByteArray, String>> = emptyList(),
         videosLocais: List<java.io.File> = emptyList(),
+        audiosLocais: List<java.io.File> = emptyList(),
         aoCriarTarefa: (taskId: String, urlsDeEntrada: List<String>) -> Unit = { _, _ -> },
     ): ResultadoDaGeracaoMcpHiggsfield {
         if (!sessao.temSessao()) {
@@ -66,7 +67,7 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
             if (lido != null) {
                 val qtdImagens = referenciasLocais.take(com.chromebrothers.navegador.regras.LimitesDeReferenciaDosModelos.TETO)
                     .count { it.first.isNotEmpty() }
-                ModelosDoSjinnLidosDaDocumentacao.validar(lido, qtdImagens, videosLocais.size)
+                ModelosDoSjinnLidosDaDocumentacao.validar(lido, qtdImagens, videosLocais.size, audiosLocais.size)
                     ?.let { return ResultadoDaGeracaoMcpHiggsfield.Erro(it) }
             }
             val urlsDeImagem = mutableListOf<String>()
@@ -84,8 +85,12 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
                 enviarVideoLocal(video)
                     ?: return ResultadoDaGeracaoMcpHiggsfield.Erro("Não consegui enviar o vídeo de referência ao Sjinn.")
             }
+            val urlsDeAudio = audiosLocais.map { audio ->
+                enviarArquivoLocal(audio, tipoDoAudio(audio.name), "áudio")
+                    ?: return ResultadoDaGeracaoMcpHiggsfield.Erro("Não consegui enviar o áudio de referência ao Sjinn.")
+            }
             // Todas as entradas: o resultado nunca pode ser confundido com uma delas.
-            val urls = urlsDeImagem + urlsDeVideo
+            val urls = urlsDeImagem + urlsDeVideo + urlsDeAudio
             if (prompt.isBlank() && urls.isEmpty()) {
                 return ResultadoDaGeracaoMcpHiggsfield.Erro("Faltou o prompt (ou uma referência).")
             }
@@ -93,7 +98,7 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
             val input = JSONObject(
                 if (lido != null) {
                     ModelosDoSjinnLidosDaDocumentacao.montar(
-                        lido, prompt, aspectRatio, resolution, duracaoSegundos, urlsDeImagem, urlsDeVideo,
+                        lido, prompt, aspectRatio, resolution, duracaoSegundos, urlsDeImagem, urlsDeVideo, urlsDeAudio,
                     )
                 } else com.chromebrothers.navegador.regras.MontagemDoPedidoDeVideoDoSjinn.montar(
                     toolType = toolType,
@@ -104,6 +109,7 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
                     duracao = duracaoSegundos,
                     imageUrls = urlsDeImagem,
                     videoUrls = urlsDeVideo,
+                    audioUrls = urlsDeAudio,
                 ),
             )
             val corpo = JSONObject()
@@ -273,16 +279,24 @@ class ClienteApiDoSjinnParaGeracaoDeImagemNoChromebrothers(
             arquivo.name.endsWith(".webm", ignoreCase = true) -> "video/webm"
             else -> "video/mp4"
         }
+        return enviarArquivoLocal(arquivo, contentType, "vídeo")
+    }
+
+    private fun tipoDoAudio(nome: String): String =
+        ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers.mimeDoAudio(nome)
+
+    /** Presign + PUT de um arquivo (vídeo ou áudio) lido direto do disco; devolve o `cdn_url`. */
+    private fun enviarArquivoLocal(arquivo: java.io.File, contentType: String, rotulo: String): String? {
         val pedido = JSONObject()
             .put("bucket_name", BUCKET)
             .put("content_type", contentType)
             .put("size_bytes", arquivo.length())
             .toString()
-        registrar("upload_file (video) pedido=$pedido")
+        registrar("upload_file ($rotulo) pedido=$pedido")
         val bruto = postJson("$BASE/upload_file", pedido).toString()
-        registrar("upload_file (video) result=${bruto.take(600)}")
+        registrar("upload_file ($rotulo) result=${bruto.take(600)}")
         if (!ExtracaoDaRespostaDeUploadDeArquivoDoSjinn.sucesso(bruto)) {
-            error(JSONObject(bruto).optString("errorMsg").ifBlank { "Sjinn recusou o upload do vídeo." })
+            error(JSONObject(bruto).optString("errorMsg").ifBlank { "Sjinn recusou o upload do $rotulo." })
         }
         val signed = ExtracaoDaRespostaDeUploadDeArquivoDoSjinn.signedUrl(bruto)
             ?: error("Sjinn não devolveu signed_url no upload.")

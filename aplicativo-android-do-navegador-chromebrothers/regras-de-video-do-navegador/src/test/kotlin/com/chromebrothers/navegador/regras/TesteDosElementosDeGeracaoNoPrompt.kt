@@ -68,7 +68,12 @@ class TesteDosElementosDeGeracaoNoPrompt {
         }
         for (h in listOf(HtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao.html(), HtmlDoComponenteDeGeracaoDeVideoViaMcpNaColecao.html())) {
             assertFalse(h.contains("$"))
-            assertTrue(h.contains("id=\"chipsElementos\""))
+            assertTrue(h.contains("id=\"usadosElementos\""))
+            assertTrue(h.contains("id=\"seletorElementos\""))
+            assertTrue(h.contains("id=\"listaArroba\""))
+            assertTrue(h.contains("abrirElementosGeracao"))
+            assertTrue(h.contains("id=\"btnLimparFalhas\""))
+            assertTrue(h.contains("atualizarLimpezaDasFalhas();"))
             assertTrue(h.contains("id=\"previaElementos\""))
             assertTrue(h.contains("window.__chromebrothersElementosMudaram = carregarElementos"))
         }

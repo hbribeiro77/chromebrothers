@@ -590,6 +590,7 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val sessaoTopview = SessaoDaContaTopviewNoAparelho(this)
         val sessaoMagnific = SessaoDaContaMagnificNoAparelho(this)
         val sessaoVivix = SessaoDaContaVivixNoAparelho(this)
+        DiagnosticoDasListasDeModelos.pasta = File(filesDir, DiagnosticoDasListasDeModelos.PASTA)
         ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             cliente = ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(this, sessao),
             sessao = sessao,
@@ -674,6 +675,87 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
             }
             painel.entregarImagemDeReferenciaDaGeracao(json)
         }.start()
+    }
+
+    /** Botão "♪ Áudio" do gerador de vídeo: arquivos de áudio do aparelho. */
+    private val seletorDeAudiosDeReferenciaDaGeracao = registerForActivityResult(
+        ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        val painel = painelPedindoImagemDeReferenciaDaGeracao
+        painelPedindoImagemDeReferenciaDaGeracao = null
+        if (painel == null) return@registerForActivityResult
+        val erro = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+        if (uris.isNullOrEmpty()) {
+            painel.entregarImagemDeReferenciaDaGeracao(erro.erro("Nenhum áudio escolhido."))
+            return@registerForActivityResult
+        }
+        Thread {
+            var json = erro.erro("Nenhum áudio escolhido.")
+            for (uri in uris) {
+                json = adicionarAudioDeReferenciaDaGeracao(uri, nomeDoArquivoDaUri(uri))
+                if (json.contains("\"ok\":false")) break
+            }
+            painel.entregarImagemDeReferenciaDaGeracao(json)
+        }.start()
+    }
+
+    /**
+     * Copia um áudio escolhido para a pasta das referências (a origem pode sumir), lê a duração e
+     * entrega ao gerador de vídeo. Bloqueante (I/O): chamar fora da thread principal.
+     */
+    private fun adicionarAudioDeReferenciaDaGeracao(uri: Uri, nome: String): String {
+        val erro = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
+        val limiteBytes = com.chromebrothers.navegador.regras.ReferenciaDeVideoNaGeracaoMcp.TAMANHO_MAXIMO_BYTES
+        val mime = contentResolver.getType(uri).orEmpty()
+        if (mime.isNotEmpty() && !mime.startsWith("audio/")) return erro.erro("Esse arquivo não é um áudio.")
+        val pasta = File(filesDir, PASTA_DOS_VIDEOS_DE_REFERENCIA).apply { mkdirs() }
+        val permitidas = setOf("mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac", "webm")
+        val extensao = nome.substringAfterLast('.', "").lowercase().takeIf { it in permitidas } ?: when {
+            mime.contains("mp4") || mime.contains("aac") -> "m4a"
+            mime.contains("wav") -> "wav"
+            mime.contains("ogg") -> "ogg"
+            mime.contains("flac") -> "flac"
+            else -> "mp3"
+        }
+        val destino = File(pasta, "audio-${java.util.UUID.randomUUID()}.$extensao")
+        return try {
+            contentResolver.openInputStream(uri)?.use { entrada ->
+                destino.outputStream().use { saida ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val lidos = entrada.read(buffer)
+                        if (lidos < 0) break
+                        total += lidos
+                        if (total > limiteBytes) {
+                            destino.delete()
+                            return erro.erro("Esse áudio passa de 200 MB.")
+                        }
+                        saida.write(buffer, 0, lidos)
+                    }
+                }
+            } ?: return erro.erro("Não consegui ler esse áudio.")
+            val leitor = android.media.MediaMetadataRetriever()
+            val duracaoMs = try {
+                leitor.setDataSource(destino.absolutePath)
+                leitor.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally {
+                runCatching { leitor.release() }
+            }
+            if (duracaoMs <= 0L) {
+                destino.delete()
+                return erro.erro("Esse arquivo não parece um áudio válido.")
+            }
+            servicoDeGeracaoDeImagemViaMcpDaColecao.adicionarReferenciaDeAudio(
+                destino,
+                nome,
+                mime.ifBlank { ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers.mimeDoAudio(destino.name) },
+                duracaoMs,
+            )
+        } catch (e: Exception) {
+            destino.delete()
+            erro.erro(e.message ?: "Falha ao preparar o áudio.")
+        }
     }
 
     /** Gerador de vídeo com modelo que aceita vídeo, ou a tela de elementos (que guarda vídeos). */
@@ -761,6 +843,16 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         val erro = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
         if (origem == "biblioteca") {
             mostrarListaDaBibliotecaParaReferenciaDaGeracao(painel)
+            return
+        }
+        if (origem == "audio") {
+            painelPedindoImagemDeReferenciaDaGeracao = painel
+            try {
+                seletorDeAudiosDeReferenciaDaGeracao.launch("audio/*")
+            } catch (_: ActivityNotFoundException) {
+                painelPedindoImagemDeReferenciaDaGeracao = null
+                painel.entregarImagemDeReferenciaDaGeracao(erro.erro("Não há seletor de áudio neste aparelho."))
+            }
             return
         }
         painelPedindoImagemDeReferenciaDaGeracao = painel
@@ -1811,6 +1903,12 @@ open class AtividadePrincipalDoNavegadorChromebrothers : AppCompatActivity(), Pe
         }
         painelDaColecao.ligarAbrirVideoNoPlayer { uriTexto ->
             abrirVideoDoComponenteNoPlayer(uriTexto)
+        }
+        painelDaColecao.ligarAbrirComponente { id ->
+            if (::bibliotecaDeComponentesDaColecao.isInitialized) {
+                bibliotecaDeComponentesDaColecao.buscar(id)?.let { abrirComponenteDaBibliotecaRespeitandoAAberturaPadrao(it) }
+                    ?: Toast.makeText(this, R.string.paginas_da_biblioteca_vazias, Toast.LENGTH_LONG).show()
+            }
         }
         painelDaColecao.ligarAbrirVisorExternoNaGaveta { uris, indice ->
             // A imagem mora na aba Visor (criada ou reaproveitada), não por cima da página atual.

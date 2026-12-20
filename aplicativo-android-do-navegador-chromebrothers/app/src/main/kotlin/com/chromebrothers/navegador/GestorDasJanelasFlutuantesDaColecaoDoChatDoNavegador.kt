@@ -55,6 +55,7 @@ class GestorDasJanelasFlutuantesDaColecaoDoChatDoNavegador(
     private var aoGuardarImagem: ((String) -> String)? = null
     private var aoCopiarImagem: ((String) -> String)? = null
     private var aoAbrirVideoNoPlayer: ((String) -> String)? = null
+    private var aoAbrirComponente: ((String) -> Unit)? = null
     private var servicoDeGeracaoDeImagemViaMcp: ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers? = null
     private var aoEscolherImagemDeReferenciaDaGeracao:
         ((PainelDaColecaoFlutuanteDoChatDoNavegador, String) -> Unit)? = null
@@ -218,6 +219,11 @@ class GestorDasJanelasFlutuantesDaColecaoDoChatDoNavegador(
     fun ligarAbrirVideoNoPlayer(abrir: (String) -> String) {
         aoAbrirVideoNoPlayer = abrir
         janelas.forEach { it.ligarAbrirVideoNoPlayer(abrir) }
+    }
+
+    fun ligarAbrirComponente(abrir: (String) -> Unit) {
+        aoAbrirComponente = abrir
+        janelas.forEach { it.ligarAbrirComponente(abrir) }
     }
 
     fun ligarServicoDeGeracaoDeImagemViaMcp(servico: ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers) {
@@ -573,6 +579,7 @@ class GestorDasJanelasFlutuantesDaColecaoDoChatDoNavegador(
         aoGuardarImagem?.let { janela.ligarGuardarImagem(it) }
         aoCopiarImagem?.let { janela.ligarCopiarImagem(it) }
         aoAbrirVideoNoPlayer?.let { janela.ligarAbrirVideoNoPlayer(it) }
+        aoAbrirComponente?.let { janela.ligarAbrirComponente(it) }
         servicoDeGeracaoDeImagemViaMcp?.let { janela.ligarServicoDeGeracaoDeImagemViaMcp(it) }
         aoEscolherImagemDeReferenciaDaGeracao?.let { escolher ->
             janela.ligarEscolherImagemDeReferenciaDaGeracao { origem -> escolher(janela, origem) }

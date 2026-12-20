@@ -24,6 +24,8 @@ select, textarea { font: inherit; font-weight: 400; color: #1a1a1a; background: 
 textarea { min-height: 110px; resize: vertical; }
 .linha { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .grade-opcoes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#resumoDoModelo { font-size: 12px; color: #4a4f57; margin: 2px 0 4px; }
+#resumoDoModelo:empty { display: none; }
 @media (min-width: 420px) { .grade-opcoes { grid-template-columns: 1fr 1fr 1fr 1fr; } }
 button { font: inherit; color: #1a1a1a; background: #fff; border: 1px solid #c9ced6; border-radius: 6px; padding: 8px 12px; min-height: 40px; }
 button.principal { background: #1a1a1a; color: #fff; border-color: #1a1a1a; font-weight: 600; width: 100%; }
@@ -74,7 +76,8 @@ button:disabled { opacity: 0.5; }
 .plano-do-estudio[hidden] { display: none; }
 .plano-do-estudio span { flex: 1; }
 .plano-do-estudio button { min-height: 28px; padding: 2px 8px; }
-${TrechoDosElementosNosGeradores.CSS}</style>
+${TrechoDosElementosNosGeradores.CSS}
+${TrechoDaLimpezaDasFalhasNosGeradores.CSS}</style>
 </head>
 <body>
 <main>
@@ -128,11 +131,13 @@ ${TrechoDosElementosNosGeradores.PREVIA}
 </select>
 </label>
 </div>
+<div id="resumoDoModelo"></div>
 <label id="linhaProjeto">Projeto
 <select id="selProjeto"></select>
 </label>
 <button type="button" id="btnGerar" class="principal">Gerar imagem</button>
 <div id="status" role="status"></div>
+${TrechoDaLimpezaDasFalhasNosGeradores.BLOCO}
 <div id="grade"></div>
 </main>
 <script>
@@ -164,6 +169,7 @@ function aplicarLimites(r) {
   MAX_IMAGENS = r.maxImagens;
   MAX_VIDEOS = r.maxVideos || 0;
   LIMITE_REFS = Math.max(0, typeof r.limite === "number" ? r.limite : (MAX_IMAGENS + MAX_VIDEOS));
+  document.getElementById("resumoDoModelo").textContent = r.resumo || "";
   atualizarContador();
 }
 function pintarDicaDasRefs() {
@@ -919,6 +925,7 @@ function gerar() {
 ${TrechoDosElementosNosGeradores.JS}
 ${TrechoDosModelosRecentesNosGeradores.JS}
 ${TrechoDoRascunhoNosGeradores.JS}
+${TrechoDaLimpezaDasFalhasNosGeradores.JS}
 pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });

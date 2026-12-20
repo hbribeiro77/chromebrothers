@@ -37,6 +37,10 @@ button:disabled { opacity: 0.5; }
 .ref .selo-papel { position: absolute; left: 2px; right: 2px; bottom: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; background: rgba(232, 176, 74, 0.94); color: #121418; font-size: 9px; font-weight: 700; padding: 1px 2px; border-radius: 6px; pointer-events: none; }
 .ref .selo-video { position: absolute; left: 3px; bottom: 3px; background: rgba(0, 0, 0, 0.72); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 8px; pointer-events: none; }
 .ref.video img { border-color: #2F6FED; }
+.ref.audio img { border-color: #8E5BD6; }
+#btnAudio[hidden] { display: none; }
+#resumoDoModelo { font-size: 12px; color: #4a4f57; margin: 2px 0 4px; }
+#resumoDoModelo:empty { display: none; }
 .ref.em-exibicao img { outline: 2px solid #f5c518; outline-offset: 1px; }
 #contRef { font-size: 12px; color: #4a4f57; }
 #dicaVideo { font-size: 12px; color: #4a4f57; }
@@ -79,7 +83,8 @@ button:disabled { opacity: 0.5; }
 .ref .ordem { position: absolute; left: 3px; top: 3px; background: rgba(0, 0, 0, 0.72); color: #fff; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 8px; pointer-events: none; }
 .ref.arrastando { z-index: 5; opacity: 0.85; }
 .ref.arrastando img { outline: 2px solid #2F6FED; outline-offset: 1px; }
-${TrechoDosElementosNosGeradores.CSS}</style>
+${TrechoDosElementosNosGeradores.CSS}
+${TrechoDaLimpezaDasFalhasNosGeradores.CSS}</style>
 </head>
 <body>
 <main>
@@ -101,6 +106,7 @@ ${TrechoDosElementosNosGeradores.PREVIA}
 <div class="linha">
 <button type="button" id="btnGaleria">Galeria</button>
 <button type="button" id="btnBiblioteca">Biblioteca</button>
+<button type="button" id="btnAudio" hidden title="Áudio de referência (música, voz, ritmo)">♪ Áudio</button>
 <button type="button" id="btnLimpar">Limpar</button>
 </div>
 </div>
@@ -155,19 +161,37 @@ ${TrechoDosElementosNosGeradores.PREVIA}
 </select>
 </label>
 </div>
+<div id="resumoDoModelo"></div>
 <label id="linhaProjeto">Projeto
 <select id="selProjeto"></select>
 </label>
 <button type="button" id="btnGerar" class="principal">Gerar vídeo</button>
 <div id="status" role="status"></div>
+${TrechoDaLimpezaDasFalhasNosGeradores.BLOCO}
 <div id="grade"></div>
 </main>
 <script>
 var MODELO_PADRAO_COMUM = "wan3";
 var LIMITE_REFS = 4;
-var MAX_IMAGENS = LIMITE_REFS, MAX_VIDEOS = 0;
+var MAX_IMAGENS = LIMITE_REFS, MAX_VIDEOS = 0, MAX_AUDIOS = 0;
+/** Durações (ms) que o modelo aceita: 0 = sem limite. */
+var FAIXAS = { video: [0, 0, 0], audio: [0, 0, 0] };
+var duracoesDosVideos = [], duracoesDosAudios = [];
+function segundosDaRef(ms) { return String(Math.round(ms / 100) / 10); }
+function erroDeDuracaoDasRefs(duracoes, faixa, rotulo, plural) {
+  if (!duracoes.length) return "";
+  var min = faixa[0], max = faixa[1], soma = faixa[2], total = 0, i;
+  for (i = 0; i < duracoes.length; i++) {
+    total += duracoes[i];
+    if (min > 0 && duracoes[i] > 0 && duracoes[i] < min) return "Cada " + rotulo + " de referência precisa ter pelo menos " + segundosDaRef(min) + " s.";
+    if (max > 0 && duracoes[i] > max) return "Cada " + rotulo + " de referência pode ter no máximo " + segundosDaRef(max) + " s.";
+  }
+  if (soma > 0 && total > soma) return "Os " + plural + " de referência somam " + segundosDaRef(total) + " s; o limite deste modelo é " + segundosDaRef(soma) + " s.";
+  return "";
+}
 /** Aviso quando há mais referências do que o modelo escolhido aceita ("" se cabe). */
-function excessoDasRefs(imagens, videos) {
+function excessoDasRefs(imagens, videos, audios) {
+  audios = audios || 0;
   if (imagens > MAX_IMAGENS) {
     if (MAX_IMAGENS === 0) return "Este modelo não aceita imagem de referência: tire as imagens.";
     return "Este modelo aceita até " + MAX_IMAGENS + (MAX_IMAGENS === 1 ? " imagem" : " imagens") + ": tire " + (imagens - MAX_IMAGENS) + ".";
@@ -175,20 +199,35 @@ function excessoDasRefs(imagens, videos) {
   if (videos > MAX_VIDEOS && MAX_VIDEOS > 0) {
     return "Este modelo aceita até " + MAX_VIDEOS + (MAX_VIDEOS === 1 ? " vídeo" : " vídeos") + ": tire " + (videos - MAX_VIDEOS) + ".";
   }
-  return "";
+  if (audios > MAX_AUDIOS) {
+    if (MAX_AUDIOS === 0) return "Este modelo não aceita áudio de referência: tire " + (audios === 1 ? "o áudio" : "os " + audios + " áudios") + ".";
+    return "Este modelo aceita até " + MAX_AUDIOS + (MAX_AUDIOS === 1 ? " áudio" : " áudios") + ": tire " + (audios - MAX_AUDIOS) + ".";
+  }
+  return erroDeDuracaoDasRefs(videos ? duracoesDosVideos : [], FAIXAS.video, "vídeo", "vídeos") ||
+    erroDeDuracaoDasRefs(duracoesDosAudios, FAIXAS.audio, "áudio", "áudios");
 }
 function atualizarContador() {
   if (LIMITE_REFS === 0 && !qtdRefs) contRef.textContent = "(este modelo não aceita)";
   else contRef.textContent = qtdRefs ? "(" + qtdRefs + "/" + LIMITE_REFS + (qtdRefs > 1 ? " · arraste para mudar a ordem" : "") + ")" : "(até " + LIMITE_REFS + ")";
-  document.getElementById("btnGaleria").disabled = qtdRefs >= LIMITE_REFS;
-  document.getElementById("btnBiblioteca").disabled = qtdRefs >= LIMITE_REFS;
+  var cheio = qtdRefs - qtdAudios >= MAX_IMAGENS + MAX_VIDEOS;
+  document.getElementById("btnGaleria").disabled = cheio;
+  document.getElementById("btnBiblioteca").disabled = cheio;
+  var btnAudio = document.getElementById("btnAudio");
+  btnAudio.hidden = MAX_AUDIOS === 0 && qtdAudios === 0;
+  btnAudio.disabled = qtdAudios >= MAX_AUDIOS;
 }
 /** Limites que o app devolve ao saber do modelo escolhido. */
 function aplicarLimites(r) {
   if (!r || !r.ok || typeof r.maxImagens !== "number") return;
   MAX_IMAGENS = r.maxImagens;
   MAX_VIDEOS = r.maxVideos || 0;
-  LIMITE_REFS = Math.max(0, typeof r.limite === "number" ? r.limite : (MAX_IMAGENS + MAX_VIDEOS));
+  MAX_AUDIOS = r.maxAudios || 0;
+  FAIXAS = {
+    video: [r.videoCadaMinMs || 0, r.videoCadaMaxMs || 0, r.videoSomaMaxMs || 0],
+    audio: [r.audioCadaMinMs || 0, r.audioCadaMaxMs || 0, r.audioSomaMaxMs || 0]
+  };
+  LIMITE_REFS = Math.max(0, typeof r.limite === "number" ? r.limite : (MAX_IMAGENS + MAX_VIDEOS + MAX_AUDIOS));
+  document.getElementById("resumoDoModelo").textContent = r.resumo || "";
   atualizarContador();
 }
 var NOMES_DOS_MCPS = { higgsfield: "Higgsfield", sjinn: "Sjinn", topview: "Topview", magnific: "Magnific", vivix: "Vivix W1" };
@@ -210,10 +249,11 @@ var contRef = document.getElementById("contRef");
 var dicaVideo = document.getElementById("dicaVideo");
 var qtdRefs = 0;
 var qtdVideos = 0;
+var qtdAudios = 0;
 var aceitaVideo = false;
 var textoDaDica = "";
 function pintarDica() {
-  var excesso = excessoDasRefs(qtdRefs - qtdVideos, aceitaVideo ? qtdVideos : 0);
+  var excesso = excessoDasRefs(qtdRefs - qtdVideos - qtdAudios, aceitaVideo ? qtdVideos : 0, qtdAudios);
   if (excesso) {
     dicaVideo.textContent = excesso;
     dicaVideo.className = "alerta";
@@ -233,7 +273,8 @@ function informarModelo() {
     return chromebrothers.informarModeloGeracaoVideo(mcpsMarcados().join(","), selModelo.value || "");
   });
   aceitaVideo = !!(r && r.ok && r.aceitaVideo);
-  textoDaDica = (r && r.dica) || "";
+  // O que o modelo aceita aparece sob o Modelo (resumo); aqui só os avisos.
+  textoDaDica = "";
   aplicarLimites(r);
   pintarDica();
 }
@@ -360,11 +401,15 @@ function pintarRefs(r) {
   var itens = (r && r.itens) || [];
   qtdRefs = itens.length;
   qtdVideos = 0;
+  qtdAudios = 0;
+  duracoesDosVideos = [];
+  duracoesDosAudios = [];
   itens.forEach(function (it, indice) {
     var wrap = document.createElement("div");
-    wrap.className = it.video ? "ref video" : "ref";
+    wrap.className = it.audio ? "ref audio" : (it.video ? "ref video" : "ref");
     var img = document.createElement("img");
-    img.alt = it.nome || ((it.video ? "Vídeo " : "Ref ") + (indice + 1));
+    img.alt = it.nome || ((it.audio ? "Áudio " : (it.video ? "Vídeo " : "Ref ")) + (indice + 1));
+    if (it.audio) img.title = it.nome || "";
     img.src = it.previewDataUrl || "";
     img.addEventListener("click", function () { if (!ignorarCliqueDaRef) abrirReferencia(indice); });
     ligarArrasteDaRef(wrap, img, indice);
@@ -373,11 +418,12 @@ function pintarRefs(r) {
     x.textContent = "×";
     x.addEventListener("click", function () { limparIndice(indice); });
     wrap.appendChild(img);
-    if (it.video) {
-      qtdVideos++;
+    if (it.video || it.audio) {
+      if (it.audio) { qtdAudios++; duracoesDosAudios.push(it.duracaoMs || 0); }
+      else { qtdVideos++; duracoesDosVideos.push(it.duracaoMs || 0); }
       var selo = document.createElement("span");
       selo.className = "selo-video";
-      selo.textContent = "▶ " + (it.duracao || "");
+      selo.textContent = (it.audio ? "♪ " : "▶ ") + (it.duracao || "");
       wrap.appendChild(selo);
     }
     if (it.papel) {
@@ -509,7 +555,9 @@ window.__chromebrothersImagemGeracao = function (json) {
   aplicarImagem(r);
 };
 function escolher(origem) {
-  if (qtdRefs >= LIMITE_REFS) { mostrar("No máximo " + LIMITE_REFS + " referências.", true); return; }
+  if (origem === "audio") {
+    if (qtdAudios >= MAX_AUDIOS) { mostrar(MAX_AUDIOS ? "Este modelo aceita até " + MAX_AUDIOS + (MAX_AUDIOS === 1 ? " áudio." : " áudios.") : "Este modelo não aceita áudio de referência.", true); return; }
+  } else if (qtdRefs - qtdAudios >= MAX_IMAGENS + MAX_VIDEOS) { mostrar("No máximo " + (MAX_IMAGENS + MAX_VIDEOS) + " imagens e vídeos.", true); return; }
   var r = ponte(function () { return chromebrothers.escolherImagemGeracao(origem); });
   if (!r.ok) { mostrar(r.erro || "Não foi possível escolher a imagem.", true); return; }
   aplicarImagem(r);
@@ -990,8 +1038,10 @@ function gerar() {
 ${TrechoDosElementosNosGeradores.JS}
 ${TrechoDosModelosRecentesNosGeradores.JS}
 ${TrechoDoRascunhoNosGeradores.JS}
+${TrechoDaLimpezaDasFalhasNosGeradores.JS}
 pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });
+document.getElementById("btnAudio").addEventListener("click", function () { escolher("audio"); });
 document.getElementById("btnBiblioteca").addEventListener("click", function () { escolher("biblioteca"); });
 document.getElementById("btnLimpar").addEventListener("click", limpar);
 document.getElementById("btnAtualizarModelos").addEventListener("click", atualizarModelos);

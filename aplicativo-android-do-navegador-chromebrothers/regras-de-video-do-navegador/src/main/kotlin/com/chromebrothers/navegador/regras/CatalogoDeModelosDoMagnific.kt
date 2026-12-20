@@ -16,6 +16,9 @@ object CatalogoDeModelosDoMagnific {
         val aceitaImagemDeReferencia: Boolean = false,
         val maxImagens: Int? = null,
         val maxVideos: Int? = null,
+        val maxAudios: Int? = null,
+        val duracaoDosVideos: LimitesDeReferenciaDosModelos.Duracoes? = null,
+        val duracaoDosAudios: LimitesDeReferenciaDosModelos.Duracoes? = null,
     )
 
     private val regexCampoLista = Regex("""^ {4}(\w+)\[\d+\]: ?(.*)$""")
@@ -55,8 +58,44 @@ object CatalogoDeModelosDoMagnific {
                 slug, nome, duracoes, resolucoes, proporcoes, aceita(bloco, "video"), aceita(bloco, "image"),
                 maxImagens = maxImagens,
                 maxVideos = LimitesDeReferenciaDosModelos.doMagnific(bloco, "video"),
+                maxAudios = audiosDoBloco(bloco),
+                duracaoDosVideos = duracaoDosVideos(bloco),
+                duracaoDosAudios = duracaoDosAudios(bloco),
             )
         }
+    }
+
+    /** `audioReferences:` com `allowed: true` e `limit: N`; senão `references[]` com `- type: audio`. */
+    private fun audiosDoBloco(bloco: String): Int? {
+        val trecho = secao(bloco, "audioReferences") ?: return LimitesDeReferenciaDosModelos.doMagnific(bloco, "audio")
+        if (!Regex("""^\s+allowed: true""", RegexOption.MULTILINE).containsMatchIn(trecho)) return 0
+        return Regex("""^ {6}limit: (\d+)""", RegexOption.MULTILINE).find(trecho)?.groupValues?.get(1)?.toIntOrNull()
+            ?: LimitesDeReferenciaDosModelos.doMagnific(bloco, "audio")
+    }
+
+    /** `videoConstraints:` com `minDuration` / `maxDuration` em milissegundos (cada vídeo). */
+    private fun duracaoDosVideos(bloco: String): LimitesDeReferenciaDosModelos.Duracoes? {
+        val trecho = secao(bloco, "videoConstraints") ?: return null
+        fun ms(nome: String) = Regex("""^\s+$nome: (\d+)""", RegexOption.MULTILINE).find(trecho)?.groupValues?.get(1)?.toLongOrNull()
+        val d = LimitesDeReferenciaDosModelos.Duracoes(
+            ms("minDuration")?.let { (it / 1000).toInt() }, ms("maxDuration")?.let { (it / 1000).toInt() }, ms("maxTotalDuration")?.let { (it / 1000).toInt() },
+        )
+        return d.takeUnless { it.vazia }
+    }
+
+    /** `audioReferences.constraints`: `minAllowedSeconds` / `maxAllowedSeconds` (cada áudio). */
+    private fun duracaoDosAudios(bloco: String): LimitesDeReferenciaDosModelos.Duracoes? {
+        val trecho = secao(bloco, "audioReferences") ?: return null
+        fun s(nome: String) = Regex("""^\s+$nome: (\d+)""", RegexOption.MULTILINE).find(trecho)?.groupValues?.get(1)?.toIntOrNull()
+        return LimitesDeReferenciaDosModelos.Duracoes(s("minAllowedSeconds"), s("maxAllowedSeconds"), s("maxTotalSeconds")).takeUnless { it.vazia }
+    }
+
+    /** Linhas de `    nome:` até a próxima chave do mesmo nível (4 espaços). */
+    private fun secao(bloco: String, nome: String): String? {
+        val inicio = Regex("""^ {4}$nome:\s*$""", RegexOption.MULTILINE).find(bloco) ?: return null
+        val resto = bloco.substring(inicio.range.last + 1)
+        val fim = Regex("""^ {4}\S""", RegexOption.MULTILINE).find(resto)?.range?.first ?: resto.length
+        return resto.substring(0, fim)
     }
 
     /** `references[]` com `- type: <tipo>` seguido de `allowed: true` (com `assetType` opcional no meio). */
@@ -79,7 +118,7 @@ object CatalogoDeModelosDoMagnific {
             """{"id":"${TextoJsonDoChat.escapar(m.slug)}","nome":"${TextoJsonDoChat.escapar(m.nome)}",""" +
                 """"duracoes":[${m.duracoes.joinToString(",")}],"resolucoes":[${lista(m.resolucoes)}],""" +
                 """"proporcoes":[${lista(m.proporcoes)}],"aceitaVideo":${m.aceitaVideoDeReferencia},"aceitaImagem":${m.aceitaImagemDeReferencia}""" +
-                LimitesDeReferenciaDosModelos.camposJson(m.maxImagens, m.maxVideos) + "}"
+                LimitesDeReferenciaDosModelos.camposJson(m.maxImagens, m.maxVideos, m.maxAudios, m.duracaoDosVideos, m.duracaoDosAudios) + "}"
         }
         return """{"ok":true,"itens":[$itens]}"""
     }

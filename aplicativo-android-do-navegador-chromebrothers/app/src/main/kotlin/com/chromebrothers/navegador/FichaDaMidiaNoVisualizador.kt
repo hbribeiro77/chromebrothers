@@ -321,7 +321,7 @@ object FichaDaMidiaNoVisualizador {
         }.orEmpty()
         val refs = if (receita != null) {
             val guardadas = ReceitasDeGeracaoMcpGuardadasNoAparelho(activity)
-            receita.refs.mapNotNull { r ->
+            receita.refs.filterNot { it.ehAudio }.mapNotNull { r ->
                 val arquivo = guardadas.arquivoDaRef(r.nomeDoArquivo) ?: return@mapNotNull null
                 Ref(arquivo, r.ehVideo, r.nome.ifBlank { arquivo.name }, if (r.ehVideo) guardadas.arquivoDaRef(r.nomeDoQuadro) else arquivo)
             }

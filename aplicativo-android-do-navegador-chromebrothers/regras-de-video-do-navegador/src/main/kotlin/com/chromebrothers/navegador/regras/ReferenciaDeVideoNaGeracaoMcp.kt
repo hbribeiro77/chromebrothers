@@ -96,31 +96,30 @@ object ReferenciaDeVideoNaGeracaoMcp {
         return local.contains("kling") && local.contains("4")
     }
 
-    private data class Limites(val minimoMs: Long, val cadaMaxMs: Long, val totalMaxMs: Long)
-
-    /** Wan/Seedance: cada ≥ 2 s, soma ≤ 15 s. Kling 4: cada ≥ 3 s, soma ≤ 30 s. Vivix: cada ≤ 15 s, soma ≤ 20 s. */
-    private fun limitesDe(mcp: String, modelo: String): Limites = when {
-        mcp.trim().lowercase() == V -> Limites(0L, 15_000L, 20_000L)
-        ehKling4(mcp, modelo) -> Limites(3_000L, 30_000L, 30_000L)
-        else -> Limites(2_000L, 15_000L, 15_000L)
+    /**
+     * Duração dos vídeos de referência que o app conhece quando o MCP não informa:
+     * Wan/Seedance: cada ≥ 2 s, soma ≤ 15 s. Kling 4: cada ≥ 3 s, soma ≤ 30 s. Vivix: cada ≤ 15 s, soma ≤ 20 s.
+     */
+    fun faixaPadrao(mcp: String, modelo: String): LimitesDeReferenciaDosModelos.Faixa = when {
+        mcp.trim().lowercase() == V -> LimitesDeReferenciaDosModelos.Faixa(0L, 15_000L, 20_000L)
+        ehKling4(mcp, modelo) -> LimitesDeReferenciaDosModelos.Faixa(3_000L, 30_000L, 30_000L)
+        else -> LimitesDeReferenciaDosModelos.Faixa(2_000L, 15_000L, 15_000L)
     }
 
     /** Com vários MCPs marcados, vale o limite mais restrito de cada um. */
-    private fun limitesComuns(mcps: List<String>, modelo: String): Limites {
-        val todos = mcps.map { limitesDe(it, modelo) }
-        return Limites(
-            minimoMs = todos.maxOf { it.minimoMs },
-            cadaMaxMs = todos.minOf { it.cadaMaxMs },
-            totalMaxMs = todos.minOf { it.totalMaxMs },
-        )
-    }
+    private fun faixaComum(mcps: List<String>, modelo: String): LimitesDeReferenciaDosModelos.Faixa =
+        mcps.map { faixaPadrao(it, modelo) }.reduceOrNull(LimitesDeReferenciaDosModelos.Faixa::e) ?: LimitesDeReferenciaDosModelos.Faixa()
 
-    /** Valida os vídeos antes de gastar crédito. [duracoesMs] na ordem das referências. */
+    /**
+     * Valida os vídeos antes de gastar crédito. [duracoesMs] na ordem das referências.
+     * [faixa]: a já combinada com o que os MCPs informaram (null = só a tabela do app).
+     */
     fun validar(
         duracoesMs: List<Long>,
         mcps: List<String>,
         modelo: String,
         limiteDeVideos: Int = LIMITE_DE_VIDEOS,
+        faixa: LimitesDeReferenciaDosModelos.Faixa? = null,
     ): String? {
         if (duracoesMs.isEmpty()) return null
         if (!aceitaEmTodos(mcps, modelo)) {
@@ -129,18 +128,7 @@ object ReferenciaDeVideoNaGeracaoMcp {
         if (duracoesMs.size > limiteDeVideos) {
             return "Este modelo aceita até $limiteDeVideos ${if (limiteDeVideos == 1) "vídeo" else "vídeos"} de referência."
         }
-        val (minimoMs, cadaMaxMs, totalMaxMs) = limitesComuns(mcps, modelo)
-        if (minimoMs > 0 && duracoesMs.any { it in 1 until minimoMs }) {
-            return "Cada vídeo de referência precisa ter pelo menos ${minimoMs / 1000} s."
-        }
-        if (cadaMaxMs < totalMaxMs && duracoesMs.any { it > cadaMaxMs }) {
-            return "Cada vídeo de referência pode ter no máximo ${cadaMaxMs / 1000} s."
-        }
-        val total = duracoesMs.sum()
-        if (total > totalMaxMs) {
-            return "Os vídeos de referência somam ${segundos(total)} s; o limite deste modelo é ${totalMaxMs / 1000} s."
-        }
-        return null
+        return LimitesDeReferenciaDosModelos.erroDeDuracao(duracoesMs, faixa ?: faixaComum(mcps, modelo), "vídeo")
     }
 
     /** Parâmetros extras do Higgsfield quando há vídeo de referência. */
@@ -157,7 +145,7 @@ object ReferenciaDeVideoNaGeracaoMcp {
     /** Dica curta para o componente sob as referências. */
     fun dica(mcps: List<String>, modelo: String, limiteDeVideos: Int = LIMITE_DE_VIDEOS): String =
         if (aceitaEmTodos(mcps, modelo)) {
-            val total = limitesComuns(mcps, modelo).totalMaxMs / 1000
+            val total = faixaComum(mcps, modelo).somaMaxMs / 1000
             "Aceita vídeo de referência (até $limiteDeVideos, total ≤ $total s)."
         } else {
             "Este modelo não aceita vídeo de referência."
@@ -168,10 +156,6 @@ object ReferenciaDeVideoNaGeracaoMcp {
         return if (total < 60) "${total}s" else "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
     }
 
-    private fun segundos(ms: Long): String {
-        val s = ms / 1000.0
-        return if (s == s.toLong().toDouble()) s.toLong().toString() else String.format(java.util.Locale.ROOT, "%.1f", s)
-    }
 }
 
 /**
@@ -218,6 +202,7 @@ object MontagemDoPedidoDeVideoDoSjinn {
         duracao: Int,
         imageUrls: List<String>,
         videoUrls: List<String>,
+        audioUrls: List<String> = emptyList(),
     ): Map<String, Any> {
         val saida = linkedMapOf<String, Any>()
         val res = resolucaoDaUi.trim().lowercase().ifBlank { "480p" }
@@ -233,7 +218,7 @@ object MontagemDoPedidoDeVideoDoSjinn {
                     modelo.endsWith("-mini", true) -> "mini"
                     else -> "pro"
                 }
-                val midias = imageUrls + videoUrls
+                val midias = imageUrls + videoUrls + audioUrls
                 if (midias.isNotEmpty()) saida["media_urls"] = midias
             }
             "seedance25-video-api" -> {
@@ -243,6 +228,7 @@ object MontagemDoPedidoDeVideoDoSjinn {
                 saida["resolution"] = res
                 if (imageUrls.isNotEmpty()) saida["image_urls"] = imageUrls
                 if (videoUrls.isNotEmpty()) saida["video_urls"] = videoUrls
+                if (audioUrls.isNotEmpty()) saida["audio_urls"] = audioUrls
             }
             "kling4-omni-video-api" -> {
                 saida["prompt"] = prompt
@@ -263,6 +249,7 @@ object MontagemDoPedidoDeVideoDoSjinn {
                 )
                 if (imageUrls.isNotEmpty()) saida["image_urls"] = imageUrls
                 if (videoUrls.isNotEmpty()) saida["video_urls"] = videoUrls
+                if (audioUrls.isNotEmpty()) saida["audio_urls"] = audioUrls
             }
         }
         return saida

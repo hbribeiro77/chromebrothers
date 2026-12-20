@@ -61,7 +61,8 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
 ) {
     /**
      * Imagem: [bytes] é a própria imagem. Vídeo: [bytes] é um quadro JPEG (prévia/metadados)
-     * e o vídeo fica em [video] (cópia em cache, apagada ao limpar).
+     * e o vídeo fica em [video] (cópia em cache, apagada ao limpar). Áudio: igual ao vídeo, com [mime]
+     * `audio/...`, o arquivo em [video] e um ícone em [bytes].
      */
     private class Referencia(
         val bytes: ByteArray,
@@ -74,7 +75,9 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         /** Papel dado no plano do Estúdio (vira instrução no prompt); null = referência comum. */
         val papel: com.chromebrothers.navegador.regras.PapelDaReferencia? = null,
     ) {
-        val ehVideo: Boolean get() = video != null
+        val ehAudio: Boolean get() = video != null && mime.startsWith("audio/")
+        val ehVideo: Boolean get() = video != null && !ehAudio
+        val ehImagem: Boolean get() = video == null
     }
 
     private fun apagarArquivoDoSlot(ref: Referencia) {
@@ -232,8 +235,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         garantirLimitesLidos(ReceitaDeGeracaoMcp.TIPO_VIDEO, mcps)
         val aceita = ReferenciaDeVideoNaGeracaoMcp.aceitaEmTodos(mcps, modelo)
         val limite = limiteAtual(ReceitaDeGeracaoMcp.TIPO_VIDEO)
-        val dica = ReferenciaDeVideoNaGeracaoMcp.dica(mcps, modelo, limite.videos)
-        return jsonDoLimite(ReceitaDeGeracaoMcp.TIPO_VIDEO, limite).put("aceitaVideo", aceita).put("dica", dica).toString()
+        return jsonDoLimite(ReceitaDeGeracaoMcp.TIPO_VIDEO, limite).put("aceitaVideo", aceita).toString()
     }
 
     /** O componente de imagem avisa MCPs/modelo atuais; devolve quantas referências cabem. */
@@ -246,16 +248,31 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     }
 
     private fun jsonDoLimite(tipo: String, limite: LimitesDeReferenciaDosModelos.Efetivo): org.json.JSONObject {
-        val (imagens, videos) = synchronized(trava) {
-            val refs = referencias(tipo)
-            refs.count { !it.ehVideo } to refs.count { it.ehVideo }
-        }
+        val refs = synchronized(trava) { referencias(tipo).toList() }
+        val ehVideo = tipo == ReceitaDeGeracaoMcp.TIPO_VIDEO
+        val excesso = LimitesDeReferenciaDosModelos.excesso(
+            limite, refs.count { it.ehImagem }, refs.count { it.ehVideo }, refs.count { it.ehAudio },
+        ) ?: erroDeDuracao(refs, limite)
+        fun ms(v: Long) = if (v == Long.MAX_VALUE) 0L else v
         return org.json.JSONObject().put("ok", true)
             .put("maxImagens", limite.imagens)
             .put("maxVideos", limite.videos)
+            .put("maxAudios", limite.audios)
             .put("limite", limite.total)
-            .put("excesso", LimitesDeReferenciaDosModelos.excesso(limite, imagens, videos) ?: "")
+            .put("videoCadaMinMs", limite.faixaDosVideos.cadaMinMs)
+            .put("videoCadaMaxMs", ms(limite.faixaDosVideos.cadaMaxMs))
+            .put("videoSomaMaxMs", ms(limite.faixaDosVideos.somaMaxMs))
+            .put("audioCadaMinMs", limite.faixaDosAudios.cadaMinMs)
+            .put("audioCadaMaxMs", ms(limite.faixaDosAudios.cadaMaxMs))
+            .put("audioSomaMaxMs", ms(limite.faixaDosAudios.somaMaxMs))
+            .put("resumo", if (tipo == ElementosDeGeracaoNoPrompt.TIPO_ELEMENTO) "" else LimitesDeReferenciaDosModelos.resumo(limite, ehVideo))
+            .put("excesso", excesso ?: "")
     }
+
+    /** Vídeos/áudios do slot fora da duração que o modelo aceita (null se cabem). */
+    private fun erroDeDuracao(refs: List<Referencia>, limite: LimitesDeReferenciaDosModelos.Efetivo): String? =
+        LimitesDeReferenciaDosModelos.erroDeDuracao(refs.filter { it.ehVideo }.map { it.duracaoMs }, limite.faixaDosVideos, "vídeo")
+            ?: LimitesDeReferenciaDosModelos.erroDeDuracao(refs.filter { it.ehAudio }.map { it.duracaoMs }, limite.faixaDosAudios, "áudio")
 
     /** Chave do registro de limites: o mesmo MCP tem listas diferentes de imagem e de vídeo. */
     private fun chaveDoLimite(tipo: String, mcp: String) = "$tipo:${mcp.trim().lowercase()}"
@@ -289,6 +306,11 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
                 if (ehVideo) modeloLocalParaMcp(m, mcp) else EquivalenciaDeModelosDeImagemEntreMcps.idParaMcp(m, mcp)
             },
             aceitaVideo = ehVideo && (mcps.isEmpty() || ReferenciaDeVideoNaGeracaoMcp.aceitaEmTodos(mcps, modelo)),
+            faixaPadrao = { chave, m ->
+                val mcp = chave.substringAfter(':')
+                ReferenciaDeVideoNaGeracaoMcp.faixaPadrao(mcp, modeloLocalParaMcp(m, mcp))
+            },
+            mandaAudio = { chave -> ehVideo && chave.substringAfter(':') in MCPS_QUE_RECEBEM_AUDIO },
         )
     }
 
@@ -297,7 +319,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         val limite = limiteAtual(tipo)
         return synchronized(trava) {
             val refs = referencias(tipo)
-            (limite.imagens - refs.count { !it.ehVideo }).coerceAtLeast(0) to
+            (limite.imagens - refs.count { it.ehImagem }).coerceAtLeast(0) to
                 (limite.videos - refs.count { it.ehVideo }).coerceAtLeast(0)
         }
     }
@@ -332,6 +354,47 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             }
             referencias += Referencia(quadroJpeg, nome.ifBlank { video.name }, "video/mp4", video, duracaoMs)
             return jsonDasReferenciasLocked(destino)
+        }
+    }
+
+    /**
+     * Acrescenta um áudio de referência (já copiado para a pasta do app) ao gerador de vídeo.
+     * Só entra se o modelo escolhido aceita áudio e ainda há vaga.
+     */
+    fun adicionarReferenciaDeAudio(arquivo: File, nome: String, mime: String, duracaoMs: Long): String {
+        val tipo = ReceitaDeGeracaoMcp.TIPO_VIDEO
+        synchronized(trava) {
+            val referencias = referencias(tipo)
+            val limite = limiteAtual(tipo)
+            if (referencias.count { it.ehAudio } >= limite.audios) {
+                runCatching { arquivo.delete() }
+                return RespostaJsonDaPonteDeGeracaoMcp.erro(
+                    if (limite.audios == 0) "Este modelo não aceita áudio de referência."
+                    else "Este modelo aceita até ${limite.audios} ${if (limite.audios == 1) "áudio" else "áudios"} de referência.",
+                )
+            }
+            val tipoDoAudio = mime.takeIf { it.startsWith("audio/") } ?: "audio/mpeg"
+            referencias += Referencia(iconeDoAudio, nome.ifBlank { arquivo.name }, tipoDoAudio, arquivo, duracaoMs)
+            return jsonDasReferenciasLocked(tipo)
+        }
+    }
+
+    /** Miniatura das referências de áudio: uma nota musical num quadrado escuro (JPEG). */
+    private val iconeDoAudio: ByteArray by lazy {
+        val lado = 320
+        val bitmap = Bitmap.createBitmap(lado, lado, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.drawColor(android.graphics.Color.parseColor("#3B2A5C"))
+        val pincel = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = lado * 0.55f
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+        canvas.drawText("♪", lado / 2f, lado / 2f - (pincel.descent() + pincel.ascent()) / 2f, pincel)
+        ByteArrayOutputStream().use { saida ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 85, saida)
+            bitmap.recycle()
+            saida.toByteArray()
         }
     }
 
@@ -453,10 +516,17 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
                 ModelosDoSjinnLidosDaDocumentacao.Modelo(f.toolType, f.nome, ModelosDoSjinnLidosDaDocumentacao.campos(pagina))
             }.getOrNull()?.takeIf { "prompt" in it.campos }
         }.associateBy { it.toolType }
+        DiagnosticoDasListasDeModelos.gravar(
+            "sjinn-$tipo",
+            lidos.values.joinToString("\n\n") { m ->
+                "${m.toolType} · ${m.nome}\n  limites: ${m.limites}\n  campos: " +
+                    ModelosDoSjinnLidosDaDocumentacao.codificar(m.campos).replace(";", "\n          ")
+            },
+        )
         val novos = lidos.values.filter { it.toolType !in conhecidos }
         val limitesDosFixos = fixos.mapNotNull { (id, _) ->
             val toolType = if (ehVideo) CatalogoDeModelosDeVideoDoSjinnNaColecao.toolTypeDe(id) else CatalogoDeModelosDeImagemDoSjinnNaColecao.toolTypeDe(id)
-            lidos[toolType]?.let { m -> id to LimitesDeReferenciaDosModelos.Limite(m.limiteDeImagens, m.limiteDeVideos) }
+            lidos[toolType]?.let { m -> id to m.limites }
         }.toMap()
         ModelosDoSjinnLidosDaDocumentacao.jsonParaPonte(fixos, novos, limitesDosFixos)
             .also(ModelosDoSjinnLidosDaDocumentacao::registrar)
@@ -543,9 +613,9 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     /** Topview: lista vinda do próprio serviço; reserva = última lista boa guardada. */
     private val catalogoDeVideoDoTopview = catalogos.registrar(CATALOGO_TOPVIEW_VIDEO) {
         try {
-            LeituraDosModelosDaConfiguracaoDoTopview.jsonParaPonte(
-                clienteTopview.buscarConfiguracoesDeVideoBrutas { LeituraDosModelosDaConfiguracaoDoTopview.modelos(it).isNotEmpty() },
-            )
+            val brutos = clienteTopview.buscarConfiguracoesDeVideoBrutas { LeituraDosModelosDaConfiguracaoDoTopview.modelos(it).isNotEmpty() }
+            DiagnosticoDasListasDeModelos.gravar("topview-video", brutos.joinToString("\n\n===== próxima resposta =====\n\n"))
+            LeituraDosModelosDaConfiguracaoDoTopview.jsonParaPonte(brutos)
         } catch (e: Exception) {
             RespostaJsonDaPonteDeGeracaoMcp.erro(e.message ?: "Falha ao listar modelos do Topview.")
         }
@@ -554,11 +624,11 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     /** Topview imagem: uma busca por tarefa (texto→imagem e editar), com as opções de cada modelo. */
     private val catalogoDeImagemDoTopview = catalogos.registrar(CATALOGO_TOPVIEW_IMAGEM) {
         try {
-            LeituraDosModelosDeImagemDaConfiguracaoDoTopview.jsonParaPonte(
-                clienteTopview.buscarConfiguracoesDeImagemBrutas { bruto ->
-                    runCatching { LeituraDosModelosDeImagemDaConfiguracaoDoTopview.jsonParaPonte(listOf(bruto)) }.isSuccess
-                },
-            )
+            val brutos = clienteTopview.buscarConfiguracoesDeImagemBrutas { bruto ->
+                runCatching { LeituraDosModelosDeImagemDaConfiguracaoDoTopview.jsonParaPonte(listOf(bruto)) }.isSuccess
+            }
+            DiagnosticoDasListasDeModelos.gravar("topview-imagem", brutos.joinToString("\n\n===== próxima resposta =====\n\n"))
+            LeituraDosModelosDeImagemDaConfiguracaoDoTopview.jsonParaPonte(brutos)
         } catch (e: Exception) {
             RespostaJsonDaPonteDeGeracaoMcp.erro(e.message ?: "Falha ao listar modelos de imagem do Topview.")
         }
@@ -591,6 +661,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     private fun listaDoMagnific(ferramenta: String, serve: (CatalogoDeModelosDoMagnific.Modelo) -> Boolean): String =
         try {
             val bruto = clienteMagnific.listarModelosBruto(ferramenta)
+            DiagnosticoDasListasDeModelos.gravar("magnific-$ferramenta", bruto)
             val texto = runCatching {
                 org.json.JSONObject(bruto).optJSONArray("content")?.optJSONObject(0)?.optString("text")
             }.getOrNull().orEmpty()
@@ -675,7 +746,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         synchronized(trava) {
             val referencias = referencias(tipo)
             val limite = limiteAtual(tipo)
-            if (referencias.count { !it.ehVideo } >= limite.imagens) {
+            if (referencias.count { it.ehImagem } >= limite.imagens) {
                 return RespostaJsonDaPonteDeGeracaoMcp.erro(
                     if (limite.imagens == 0) "Este modelo não aceita imagem de referência."
                     else "Este modelo aceita até ${limite.imagens} ${if (limite.imagens == 1) "imagem" else "imagens"} de referência.",
@@ -760,8 +831,8 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
                 .put("previewDataUrl", previewDataUrl(ref.bytes))
                 .put("nome", ref.nome)
             ref.papel?.let { item.put("papel", it.emoji + " " + it.rotulo) }
-            if (ref.ehVideo) {
-                item.put("video", true)
+            if (ref.ehVideo || ref.ehAudio) {
+                item.put(if (ref.ehAudio) "audio" else "video", true)
                 item.put("duracaoMs", ref.duracaoMs)
                 item.put("duracao", ReferenciaDeVideoNaGeracaoMcp.duracaoCurta(ref.duracaoMs))
             }
@@ -772,6 +843,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             .put("itens", itens)
             .put("quantidade", referencias.size)
             .put("videos", referencias.count { it.ehVideo })
+            .put("audios", referencias.count { it.ehAudio })
             .toString()
     }
 
@@ -842,7 +914,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             ?.filter { it.isNotEmpty() }.orEmpty()
         val limite = limiteDe(tipo, mcps, obj.optString("modelo"))
         val doSlot = if (obj.optBoolean("temReferencia")) synchronized(trava) { referencias(tipo).toList() } else emptyList()
-        val m = midiasDosElementos(tipo, prompt, limite, doSlot.count { !it.ehVideo }, doSlot.count { it.ehVideo }, filmeEmIngles(obj)) ?: return null
+        val m = midiasDosElementos(tipo, prompt, limite, doSlot.count { it.ehImagem }, doSlot.count { it.ehVideo }, filmeEmIngles(obj)) ?: return null
         val refs = m.imagens + doSlot + m.videos
         obj.put("prompt", m.prompt)
         obj.put("temReferencia", refs.isNotEmpty())
@@ -937,6 +1009,19 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             .put("limiteDeVideos", ElementosDeGeracaoNoPrompt.LIMITE_DE_VIDEOS).toString()
     }
 
+    /** Todas as imagens de [id] (vídeo: o quadro), em prévia: `{ok, imagens:[{src, video}]}`. Só leitura. */
+    fun imagensDoElementoJson(id: String): String {
+        val repo = elementos ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Elementos indisponíveis.")
+        val e = repo.obter(id) ?: return RespostaJsonDaPonteDeGeracaoMcp.erro("Esse elemento não existe mais.")
+        val imagens = org.json.JSONArray()
+        e.imagens.forEach { im ->
+            val bytes = runCatching { repo.arquivoDoQuadro(im).readBytes() }.getOrNull() ?: return@forEach
+            val src = previewDataUrl(bytes).takeIf { it.isNotEmpty() } ?: return@forEach
+            imagens.put(org.json.JSONObject().put("src", src).put("video", im.ehVideo))
+        }
+        return org.json.JSONObject().put("ok", true).put("imagens", imagens).toString()
+    }
+
     /** Começa um elemento novo: esvazia as imagens da tela de edição. */
     fun novoElemento(): String {
         idDoElementoEmEdicao = null
@@ -1011,7 +1096,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         }
         // Vídeos de referência só servem ao gerador de vídeo.
         val refs = (refsFixas ?: synchronized(trava) { referencias(ReceitaDeGeracaoMcp.TIPO_IMAGEM).toList() })
-            .filterNot { it.ehVideo }
+            .filter { it.ehImagem }
         if (pedido.temReferencia && refs.isEmpty()) {
             return RespostaJsonDaPonteDeGeracaoMcp.erro(
                 "Escolha a imagem de referência antes de gerar (vídeos só valem no gerador de vídeo).",
@@ -1345,7 +1430,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     private fun aplicarPapeis(tipo: String, pedidoJson: String, refsFixas: List<Referencia>?): String {
         val obj = runCatching { org.json.JSONObject(pedidoJson) }.getOrNull() ?: return pedidoJson
         val refs = refsFixas ?: if (obj.optBoolean("temReferencia")) synchronized(trava) { referencias(tipo).toList() } else emptyList()
-        val papeis = refs.filterNot { it.ehVideo }.map { it.papel }
+        val papeis = refs.filter { it.ehImagem }.map { it.papel }
         val prompt = obj.optString("prompt")
         val novo = com.chromebrothers.navegador.regras.PapeisDasReferencias.comInstrucoes(prompt, papeis, filmeEmIngles(obj))
         if (novo == prompt) return pedidoJson
@@ -1385,7 +1470,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             ImagemDaPrevia(bytes, nome.ifBlank { arquivo.name }, papel, "", doGerador = false)
         }
         val atuais = synchronized(trava) {
-            referencias(tipo).filterNot { it.ehVideo }.map { ImagemDaPrevia(it.bytes, it.nome, it.papel, "", doGerador = true) }
+            referencias(tipo).filter { it.ehImagem }.map { ImagemDaPrevia(it.bytes, it.nome, it.papel, "", doGerador = true) }
         }
         val modelo = if (ehVideo) modeloDoVideoAtual else modeloDaImagemAtual
         val mcps = if (ehVideo) mcpsDoVideoAtual else mcpsDaImagemAtual
@@ -1463,10 +1548,14 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             return RespostaJsonDaPonteDeGeracaoMcp.erro("Escolha a imagem de referência antes de gerar.")
         }
         val refsUsadas = if (pedido.temReferencia) refs else emptyList()
-        val imagens = refsUsadas.filterNot { it.ehVideo }.map { it.bytes to it.nome }
-        val videosDoSlot = refsUsadas.mapNotNull { it.video }
+        val imagens = refsUsadas.filter { it.ehImagem }.map { it.bytes to it.nome }
+        val videosDoSlot = refsUsadas.filter { it.ehVideo }.mapNotNull { it.video }
+        val audiosDoSlot = refsUsadas.filter { it.ehAudio }.mapNotNull { it.video }
         if (videosDoSlot.any { !it.isFile }) {
             return RespostaJsonDaPonteDeGeracaoMcp.erro("Um vídeo de referência sumiu do aparelho. Tire e escolha de novo.")
+        }
+        if (audiosDoSlot.any { !it.isFile }) {
+            return RespostaJsonDaPonteDeGeracaoMcp.erro("Um áudio de referência sumiu do aparelho. Tire e escolha de novo.")
         }
         val modelosLocais = pedido.mcps.associateWith { modeloLocalParaMcp(pedido.modelo, it) }
         val limite = limiteDe(ReceitaDeGeracaoMcp.TIPO_VIDEO, pedido.mcps, pedido.modelo)
@@ -1475,15 +1564,20 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             pedido.mcps,
             pedido.modelo,
             limite.videos.coerceAtLeast(1),
+            limite.faixaDosVideos,
         )?.let { return RespostaJsonDaPonteDeGeracaoMcp.erro(it) }
-        LimitesDeReferenciaDosModelos.excesso(limite.copy(videos = Int.MAX_VALUE), imagens.size, 0)
+        LimitesDeReferenciaDosModelos.excesso(limite.copy(videos = Int.MAX_VALUE), imagens.size, 0, audiosDoSlot.size)
+            ?.let { return RespostaJsonDaPonteDeGeracaoMcp.erro(it) }
+        LimitesDeReferenciaDosModelos.erroDeDuracao(refsUsadas.filter { it.ehAudio }.map { it.duracaoMs }, limite.faixaDosAudios, "áudio")
             ?.let { return RespostaJsonDaPonteDeGeracaoMcp.erro(it) }
         // Metadados da biblioteca: imagens + um quadro de cada vídeo de referência.
-        val listaRefs = refsUsadas.map { it.bytes to it.nome }
+        val listaRefs = refsUsadas.filterNot { it.ehAudio }.map { it.bytes to it.nome }
         val receita = receitaExistente ?: criarReceita(ReceitaDeGeracaoMcp.TIPO_VIDEO, pedidoJson, refsUsadas)
         // Os vídeos saem da cópia permanente da receita: o slot em cache pode ser limpo durante a geração.
         val videosDaReceita = receita?.refs.orEmpty().filter { it.ehVideo }.mapNotNull { receitas.arquivoDaRef(it.nomeDoArquivo) }
         val videos = if (videosDaReceita.size == videosDoSlot.size) videosDaReceita else videosDoSlot
+        val audiosDaReceita = receita?.refs.orEmpty().filter { it.ehAudio }.mapNotNull { receitas.arquivoDaRef(it.nomeDoArquivo) }
+        val audios = if (audiosDaReceita.size == audiosDoSlot.size) audiosDaReceita else audiosDoSlot
         val quantidade = pedido.quantidade.coerceIn(1, PedidoDeGeracaoDeVideoViaMcpNaColecao.QUANTIDADE_MAXIMA)
         val novos = cardsDeVideo.criar(
             quantidade = quantidade,
@@ -1500,7 +1594,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
             val local = pedido.copy(mcps = listOf(mcp), modelo = modelosLocais.getValue(mcp))
             Thread {
                 try {
-                    gerarCardsDoMcp(mcp, doMcp, local, imagens, videos, listaRefs, emitir)
+                    gerarCardsDoMcp(mcp, doMcp, local, imagens, videos, audios, listaRefs, emitir)
                 } catch (e: Throwable) {
                     doMcp.forEach { card ->
                         val atual = cardsDeVideo.obter(card.id) ?: card
@@ -1520,17 +1614,21 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         pedido: PedidoDeGeracaoDeVideoViaMcpNaColecao,
         imagens: List<Pair<ByteArray, String>>,
         videos: List<File>,
+        audios: List<File>,
         listaRefs: List<Pair<ByteArray, String>>,
         emitir: (CardDoPedidoDeVideoViaMcp, VideoHiggsfieldGuardado?) -> Unit,
     ) {
         val falharTodos: (String) -> Unit = { msg ->
             cards.forEach { emitir(cardsDeVideo.atualizar(it.copy(status = Fila.STATUS_FALHOU, mensagem = msg)), null) }
         }
+        if (audios.isNotEmpty() && mcp !in MCPS_QUE_RECEBEM_AUDIO) {
+            return falharTodos("${nomeDoMcp(mcp)} não recebe áudio de referência pelo app.")
+        }
         when (mcp) {
             PedidoDeGeracaoDeVideoViaMcpNaColecao.MCP_HIGGSFIELD -> {
                 if (!sessao.temSessao()) return falharTodos(GeracaoDeImagemEVideoPeloHiggsfieldNoChat.SEM_SESSAO)
                 val modelo = GeracaoDeImagemEVideoPeloHiggsfieldNoChat.resolverModeloVideo(pedido.modelo)
-                val mediaIds = when (val up = cliente.enviarReferenciasDeVideo(imagens, videos)) {
+                val mediaIds = when (val up = cliente.enviarReferenciasDeVideo(imagens, videos, audios)) {
                     is ResultadoDoUploadDeReferenciasHiggsfield.Erro -> return falharTodos(up.mensagem)
                     is ResultadoDoUploadDeReferenciasHiggsfield.Ok -> up.mediaIds
                 }
@@ -1579,6 +1677,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
                             duracaoSegundos = pedido.duracaoSegundos,
                             referenciasLocais = imagens,
                             videosLocais = videos,
+                            audiosLocais = audios,
                             aoCriarTarefa = { taskId, urls ->
                                 atual = marcarGerando(card, taskId, urls.joinToString("\n"), emitir)
                                 inicio = System.currentTimeMillis()
@@ -1615,11 +1714,19 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
                 if (!sessaoMagnific.temSessao()) return falharTodos(SessaoDaContaMagnificNoAparelho.SEM_SESSAO)
                 val detalhe = detalheDoModeloMagnific(catalogoDeVideoDoMagnific.obter(), pedido.modelo)
                 // Referências enviadas uma vez e usadas por todos os cards deste pedido.
+                audios.firstOrNull { it.extension.lowercase() !in setOf("mp3", "wav") }?.let {
+                    return falharTodos("O Magnific só aceita áudio em mp3 ou wav (${it.extension}).")
+                }
                 val (idsImagens, idsVideos) = try {
                     imagens.map { (bytes, nome) -> clienteMagnific.enviarArquivo(bytes, mimeDaImagem(bytes), nome) } to
                         videos.map { clienteMagnific.enviarVideo(it) }
                 } catch (e: Exception) {
                     return falharTodos(e.message ?: "Falha ao enviar as referências ao Magnific.")
+                }
+                val idsAudios = try {
+                    audios.map { clienteMagnific.enviarAudio(it) }
+                } catch (e: Exception) {
+                    return falharTodos(e.message ?: "Falha ao enviar o áudio ao Magnific.")
                 }
                 cards.forEach { card ->
                     Thread {
@@ -1634,6 +1741,7 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
                             imagens = idsImagens,
                             videos = idsVideos,
                             imagemComoReferencia = detalhe?.aceitaImagem ?: true,
+                            audios = idsAudios,
                             aoCriarTarefa = { id ->
                                 atual = marcarGerando(card, id, "", emitir)
                                 inicio = System.currentTimeMillis()
@@ -1871,8 +1979,8 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
         avisos: MutableList<String>,
     ): String {
         val usadas = if (tipo == ReceitaDeGeracaoMcp.TIPO_IMAGEM) {
-            refs.filterNot { it.ehVideo }.also {
-                if (it.size < refs.size) avisos += "Vídeos de referência só valem no gerador de vídeo."
+            refs.filter { it.ehImagem }.also {
+                if (it.size < refs.size) avisos += "Vídeos e áudios de referência só valem no gerador de vídeo."
             }
         } else {
             refs
@@ -1896,6 +2004,16 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
     /** Refs da receita como slots; as que sumiram do disco viram aviso. */
     private fun referenciasDaReceita(receita: ReceitaDeGeracaoMcp, avisos: MutableList<String>): List<Referencia> =
         receita.refs.mapNotNull { ref ->
+            if (ref.ehAudio) {
+                val audio = receitas.arquivoDaRef(ref.nomeDoArquivo)
+                if (audio == null) {
+                    avisos += "Referência não encontrada: ${ref.nome.ifBlank { "áudio" }}."
+                    return@mapNotNull null
+                }
+                return@mapNotNull Referencia(
+                    iconeDoAudio, ref.nome.ifBlank { audio.name }, mimeDoAudio(audio.name), audio, ref.duracaoMs, apagarAoLimpar = false,
+                )
+            }
             if (ref.ehVideo) {
                 val video = receitas.arquivoDaRef(ref.nomeDoArquivo)
                 if (video == null) {
@@ -2112,6 +2230,22 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
 
 
     companion object {
+        /** MCPs a que o app sabe mandar áudio de referência (os outros ficam com 0, mesmo que o modelo aceite). */
+        val MCPS_QUE_RECEBEM_AUDIO = setOf(
+            PedidoDeGeracaoDeVideoViaMcpNaColecao.MCP_SJINN,
+            PedidoDeGeracaoDeVideoViaMcpNaColecao.MCP_HIGGSFIELD,
+            PedidoDeGeracaoDeVideoViaMcpNaColecao.MCP_MAGNIFIC,
+        )
+
+        fun mimeDoAudio(nome: String): String = when (nome.substringAfterLast('.', "").lowercase()) {
+            "m4a", "aac", "mp4" -> "audio/mp4"
+            "wav" -> "audio/wav"
+            "ogg", "oga", "opus" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            "webm" -> "audio/webm"
+            else -> "audio/mpeg"
+        }
+
         const val LARGURA_MAXIMA_DO_PREVIEW = 320
         private const val TIPO_VIDEO_NO_HIGGSFIELD = "video"
         private const val TIPO_IMAGEM_NO_HIGGSFIELD = "image"

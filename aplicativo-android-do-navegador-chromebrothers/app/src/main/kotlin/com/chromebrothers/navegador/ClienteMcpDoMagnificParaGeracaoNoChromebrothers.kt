@@ -156,6 +156,12 @@ class ClienteMcpDoMagnificParaGeracaoNoChromebrothers(
         return enviarCorpo(arquivo.asRequestBody(mime.toMediaType()), mime, arquivo.name)
     }
 
+    /** Áudio de referência direto do disco (o Magnific aceita mp3 e wav). */
+    fun enviarAudio(arquivo: File): String {
+        val mime = ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers.mimeDoAudio(arquivo.name)
+        return enviarCorpo(arquivo.asRequestBody(mime.toMediaType()), mime, arquivo.name)
+    }
+
     private fun enviarCorpo(corpo: okhttp3.RequestBody, mime: String, nome: String): String {
         val pedido = chamar("creations_request_upload", JSONObject().put("mimeType", mime))
         val dados = estruturado(pedido)
@@ -226,18 +232,22 @@ class ClienteMcpDoMagnificParaGeracaoNoChromebrothers(
         videos: List<String>,
         imagemComoReferencia: Boolean,
         aoCriarTarefa: (identificador: String) -> Unit,
+        audios: List<String> = emptyList(),
     ): ResultadoDaGeracaoMcpHiggsfield {
         val args = JSONObject().put("slug", slug).put("duration", duracao)
         if (prompt.isNotBlank()) args.put("prompt", prompt)
         proporcao?.let { args.put("aspectRatio", it) }
         resolucao?.let { args.put("resolution", it) }
         val refs = JSONArray()
-        if (imagemComoReferencia) {
+        // Áudio não combina com quadro inicial (keyframes.start): com áudio, a imagem vai como referência.
+        if (imagemComoReferencia || audios.isNotEmpty()) {
             imagens.forEach { refs.put(JSONObject().put("type", "image").put("url", it)) }
         } else if (imagens.isNotEmpty()) {
             args.put("keyframes", JSONObject().put("start", JSONObject().put("type", "image").put("url", imagens.first())))
         }
         videos.forEach { refs.put(JSONObject().put("type", "video").put("url", it)) }
+        // Caminho de áudio de referência que a própria lista do Magnific indica (`references[]` com `type: audio`).
+        audios.forEach { refs.put(JSONObject().put("type", "audio").put("url", it)) }
         if (refs.length() > 0) args.put("references", refs)
         val bruto = try {
             chamar("video_generate", args)
@@ -245,7 +255,7 @@ class ClienteMcpDoMagnificParaGeracaoNoChromebrothers(
             return ResultadoDaGeracaoMcpHiggsfield.Erro(e.message ?: "Falha ao pedir o vídeo ao Magnific.")
         }
         registrarDiag("video_generate=${bruto.take(3000)}")
-        val id = ExtracaoDasCriacoesDoMagnific.identificadores(bruto, ignorar = (imagens + videos).toSet()).firstOrNull()
+        val id = ExtracaoDasCriacoesDoMagnific.identificadores(bruto, ignorar = (imagens + videos + audios).toSet()).firstOrNull()
             ?: return ResultadoDaGeracaoMcpHiggsfield.Erro("O Magnific não devolveu o identificador do vídeo.")
         aoCriarTarefa(id)
         return esperarEBaixar(id, TIMEOUT_MS, imagem = false)

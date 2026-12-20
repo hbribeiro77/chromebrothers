@@ -235,6 +235,12 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
     private var aoTerminarGeracaoDeImagemViaMcp: (() -> Unit)? = null
     private var aoSoltarItemDaBibliotecaParaReferenciaMcp: ((DragEvent, String) -> Boolean)? = null
     private var aoMudarElementosDeGeracao: (() -> Unit)? = null
+    private var aoAbrirComponente: ((String) -> Unit)? = null
+
+    /** Abre um componente da biblioteca pelo id (atalho "Gerenciar elementos" dos geradores). */
+    fun ligarAbrirComponente(abrir: (String) -> Unit) {
+        aoAbrirComponente = abrir
+    }
 
     /** Ligado pelo gestor das janelas: avisa todas as janelas quando um elemento é salvo ou excluído. */
     fun ligarAoMudarElementosDeGeracao(aviso: () -> Unit) {
@@ -255,6 +261,20 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
         fun listarElementosGeracao(comMiniaturas: String?): String =
             servicoDeGeracaoDeImagemViaMcp?.listarElementosJson(comMiniaturas == "1")
                 ?: com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+
+        /** `{ok, imagens:[{src, video}]}`: as imagens do elemento, para ver antes de escolher. */
+        @JavascriptInterface
+        fun imagensDoElementoGeracao(id: String?): String =
+            servicoDeGeracaoDeImagemViaMcp?.imagensDoElementoJson(id.orEmpty())
+                ?: com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Geração ainda não está pronta.")
+
+        /** Abre a tela "Elementos de geração" (criar e editar). */
+        @JavascriptInterface
+        fun abrirElementosGeracao(): String {
+            val abrir = aoAbrirComponente ?: return com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp.erro("Não deu para abrir os elementos.")
+            activity.runOnUiThread { if (!encerrada) abrir(com.chromebrothers.navegador.regras.HtmlDoComponenteDeElementosDeGeracaoNaColecao.ID) }
+            return """{"ok":true}"""
+        }
 
         @JavascriptInterface
         fun novoElementoGeracao(): String =
@@ -374,8 +394,8 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
         fun escolherImagemGeracao(origem: String?): String {
             val respostas = com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
             val escolha = origem?.trim()?.lowercase().orEmpty()
-            if (escolha != "galeria" && escolha != "biblioteca") {
-                return respostas.erro("Origem inválida: use galeria ou biblioteca.")
+            if (escolha != "galeria" && escolha != "biblioteca" && escolha != "audio") {
+                return respostas.erro("Origem inválida: use galeria, biblioteca ou audio.")
             }
             val pedir = aoEscolherImagemDeReferenciaDaGeracao
                 ?: return respostas.erro("Escolha de imagem ainda não está pronta.")
@@ -1262,7 +1282,7 @@ class PainelDaColecaoFlutuanteDoChatDoNavegador(
         servicoDeGeracaoDeImagemViaMcp = servico
     }
 
-    /** [escolher] recebe `"galeria"` ou `"biblioteca"` e roda na thread principal. */
+    /** [escolher] recebe `"galeria"`, `"biblioteca"` ou `"audio"` e roda na thread principal. */
     fun ligarEscolherImagemDeReferenciaDaGeracao(escolher: (String) -> Unit) {
         aoEscolherImagemDeReferenciaDaGeracao = escolher
     }
