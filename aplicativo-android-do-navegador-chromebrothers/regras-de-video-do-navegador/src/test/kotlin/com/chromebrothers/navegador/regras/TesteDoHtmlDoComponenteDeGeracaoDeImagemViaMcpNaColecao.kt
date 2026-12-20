@@ -157,7 +157,7 @@ class TesteDoHtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao {
         val abas = h.indexOf("id=\"abasDoGerador\"")
         assertTrue(abas > 0 && abas < h.indexOf("id=\"btnGerar\""))
         assertTrue(h.contains("data-aba=\"imagem\" class=\"ativa\""))
-        assertTrue(h.contains("Ângulos<span class=\"breve\">em breve</span>"))
+        assertTrue(h.contains("data-aba=\"angulos\">Ângulos</button>"))
         assertTrue(h.contains("var abaDoGerador = \"imagem\""))
         assertFalse(h.contains("sbGeral"))
         assertTrue(h.contains("id=\"sbVisor\" class=\"sb-camada\" hidden"))
@@ -181,5 +181,25 @@ class TesteDoHtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao {
         assertTrue(h.contains("chromebrothers.guardarFormularioDoGerador(\"storyboard\""))
         assertFalse(TrechoDoStoryboardNoGeradorDeImagem.JS.contains("\$"))
         assertFalse(TrechoDoStoryboardNoGeradorDeImagem.ABAS.contains("\$"))
+    }
+
+    @Test
+    fun abaDeAngulosComChipsZoomEUmaGeracaoPorAngulo() {
+        val h = HtmlDoComponenteDeGeracaoDeImagemViaMcpNaColecao.html()
+        assertTrue(h.contains("<div id=\"painelAngulos\" class=\"painel-da-aba\" hidden>"))
+        // Os chips vêm da lista da regra.
+        AngulosNaGeracaoDeImagem.ANGULOS.forEach { assertTrue(h.contains("[\"" + it.id + "\",\"" + it.rotulo + "\"]")) }
+        assertTrue(h.contains("data-zoom=\"longe\"") && h.contains("data-zoom=\"perto\""))
+        val gerar = h.substringAfter("function gerar()").substringBefore("if (!ta.value.trim())")
+        assertTrue(gerar.contains("gerarAngulos()"))
+        val ang = h.substringAfter("function gerarAngulos").substringBefore("document.getElementById(\"angTodos\")")
+        assertTrue(ang.contains("angulos: { lista: lista, zoom: angZoom }"))
+        assertTrue(ang.contains("temReferencia: true"))
+        // Sem referência ou sem ângulo, o botão fica desligado.
+        val aba = h.substringAfter("function pintarAba").substringBefore("function sbPintar4k")
+        assertTrue(aba.contains("(ang && !angPronto())"))
+        assertTrue(h.contains("chromebrothers.guardarFormularioDoGerador(\"angulos\""))
+        assertFalse(TrechoDosAngulosNoGeradorDeImagem.JS.contains("\$"))
+        assertFalse(TrechoDosAngulosNoGeradorDeImagem.PAINEL.contains("\$"))
     }
 }

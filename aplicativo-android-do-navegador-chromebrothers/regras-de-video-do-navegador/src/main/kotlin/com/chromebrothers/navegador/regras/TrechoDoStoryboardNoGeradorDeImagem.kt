@@ -14,8 +14,6 @@ object TrechoDoStoryboardNoGeradorDeImagem {
 #abasDoGerador button { flex: 1; border: 0; border-radius: 0; min-height: 38px; background: #fff; font-weight: 500; }
 #abasDoGerador button + button { border-left: 1px solid #c9ced6; }
 #abasDoGerador button.ativa { background: #1a1a1a; color: #fff; font-weight: 600; }
-#abasDoGerador .breve { font-size: 10px; font-weight: 600; color: #8a6d00; margin-left: 4px; }
-#abasDoGerador button.ativa .breve { color: #f5c518; }
 .painel-da-aba { display: flex; flex-direction: column; gap: 8px; border: 1px solid #c9ced6; background: #fff; border-radius: 8px; padding: 10px; }
 .painel-da-aba[hidden], .grade-opcoes label[hidden] { display: none; }
 .sb-info { font-size: 12px; color: #4a4f57; }
@@ -66,7 +64,7 @@ object TrechoDoStoryboardNoGeradorDeImagem {
     val ABAS: String = """<div id="abasDoGerador" role="tablist">
 <button type="button" data-aba="imagem" class="ativa">Imagem</button>
 <button type="button" data-aba="storyboard">Storyboard</button>
-<button type="button" data-aba="angulos">Ângulos<span class="breve">em breve</span></button>
+<button type="button" data-aba="angulos">Ângulos</button>
 </div>
 <div id="painelStoryboard" class="painel-da-aba" hidden>
 <div class="sb-info">O prompt acima é a ideia geral (história, personagens, estilo). Sai uma imagem 4K por MCP, dividida em 9 quadros na proporção escolhida, sem texto escrito. Os textos dos quadros são opcionais: toque num quadro para escrever, ou peça para a IA dividir.</div>
@@ -82,7 +80,7 @@ object TrechoDoStoryboardNoGeradorDeImagem {
 <div id="sbStatus" role="status"></div>
 </div>
 <div id="painelAngulos" class="painel-da-aba" hidden>
-<div class="sb-info"><b>Em breve.</b> A partir de uma imagem, gerar a mesma cena vista de vários ângulos, com zoom in ou zoom out.</div>
+${TrechoDosAngulosNoGeradorDeImagem.PAINEL}
 </div>"""
 
     val BLOCO: String = """<div id="sbVisor" class="sb-camada" hidden>
@@ -147,11 +145,13 @@ function pintarAba() {
   document.getElementById("painelStoryboard").hidden = !sb;
   document.getElementById("painelAngulos").hidden = !ang;
   document.getElementById("campoResolucao").hidden = sb;
-  document.getElementById("campoQtd").hidden = sb;
-  ta.placeholder = sb ? "Ideia geral do storyboard: história, personagens, época, estilo visual, luz…" : PLACEHOLDER_DA_IMAGEM;
+  document.getElementById("campoQtd").hidden = sb || ang;
+  ta.placeholder = sb ? "Ideia geral do storyboard: história, personagens, época, estilo visual, luz…"
+    : (ang ? "Opcional: detalhes extras para todos os ângulos (ex.: manter o fundo desfocado)" : PLACEHOLDER_DA_IMAGEM);
   if (sb) { sbPintar4k(); sbPintarGrade(); }
-  btn.textContent = sb ? "Gerar storyboard" : (ang ? "Ângulos: em breve" : "Gerar imagem");
-  btn.disabled = ang || (sb && sbAceita4k() === false);
+  if (ang) angPintar();
+  btn.textContent = sb ? "Gerar storyboard" : (ang ? angRotuloDoBotao() : "Gerar imagem");
+  btn.disabled = (ang && !angPronto()) || (sb && sbAceita4k() === false);
 }
 function sbPintar4k() {
   var el = document.getElementById("sb4k");
@@ -367,6 +367,9 @@ Array.prototype.slice.call(document.querySelectorAll("#abasDoGerador button")).f
   b.addEventListener("click", function () { escolherAba(b.getAttribute("data-aba")); });
 });
 selProp.addEventListener("change", function () { if (abaDoGerador === "storyboard") sbPintarGrade(); });
+// MCPs e modelo mudam a contagem e a dica dos ângulos.
+mcpsEl.addEventListener("change", function () { if (abaDoGerador !== "imagem") pintarAba(); });
+selModelo.addEventListener("change", function () { if (abaDoGerador === "angulos") pintarAba(); });
 document.getElementById("sbTextoDoQuadro").addEventListener("input", function () {
   if (sbEditando < 0) return;
   sbQuadros[sbEditando] = this.value;

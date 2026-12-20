@@ -78,7 +78,8 @@ button:disabled { opacity: 0.5; }
 .plano-do-estudio button { min-height: 28px; padding: 2px 8px; }
 ${TrechoDosElementosNosGeradores.CSS}
 ${TrechoDaLimpezaDasFalhasNosGeradores.CSS}
-${TrechoDoStoryboardNoGeradorDeImagem.CSS}</style>
+${TrechoDoStoryboardNoGeradorDeImagem.CSS}
+${TrechoDosAngulosNoGeradorDeImagem.CSS}</style>
 </head>
 <body>
 <main>
@@ -165,6 +166,8 @@ function atualizarContador() {
   else contRef.textContent = qtdRefs ? "(" + qtdRefs + "/" + LIMITE_REFS + (qtdRefs > 1 ? " · arraste para mudar a ordem" : "") + ")" : "(até " + LIMITE_REFS + ")";
   document.getElementById("btnGaleria").disabled = qtdRefs >= LIMITE_REFS;
   document.getElementById("btnBiblioteca").disabled = qtdRefs >= LIMITE_REFS;
+  // As referências mudaram: a aba Ângulos depende delas.
+  if (typeof abaDoGerador === "string" && abaDoGerador === "angulos") pintarAba();
 }
 /** Limites que o app devolve ao saber do modelo escolhido. */
 function aplicarLimites(r) {
@@ -623,9 +626,15 @@ function pintarCardPronto(el, c) {
   }
   el.appendChild(caixa);
   el.appendChild(linhaDoCatalogo(c.fileUrl));
+  if (ehCardDeStoryboard(c)) {
+    // Linha própria: três botões não cabem lado a lado no card estreito.
+    var linhaSb = document.createElement("div");
+    linhaSb.className = "acoes";
+    linhaSb.appendChild(botao("▦ Abrir storyboard", function () { abrirVisorDoStoryboard(c); }));
+    el.appendChild(linhaSb);
+  }
   var acoes = document.createElement("div");
   acoes.className = "acoes";
-  if (ehCardDeStoryboard(c)) acoes.appendChild(botao("▦ Storyboard", function () { abrirVisorDoStoryboard(c); }));
   acoes.appendChild(botao("Usar de novo", function () { usarDeNovo(c); }));
   // Tira só do gerador: a imagem continua na biblioteca.
   acoes.appendChild(botao("Remover", function () { removerCard(c.id); }));
@@ -898,7 +907,7 @@ function buscarReceitaPendente() {
 window.__chromebrothersPreencherReceita = buscarReceitaPendente;
 function gerar() {
   if (abaDoGerador === "storyboard") { gerarStoryboard(); return; }
-  if (abaDoGerador === "angulos") return;
+  if (abaDoGerador === "angulos") { gerarAngulos(); return; }
   if (!ta.value.trim()) { mostrar("Escreva um prompt.", true); return; }
   var mcps = mcpsMarcados();
   if (mcps.length < 1) { mostrar("Marque pelo menos um MCP.", true); return; }
@@ -933,6 +942,7 @@ ${TrechoDosElementosNosGeradores.JS}
 ${TrechoDosModelosRecentesNosGeradores.JS}
 ${TrechoDoRascunhoNosGeradores.JS}
 ${TrechoDaLimpezaDasFalhasNosGeradores.JS}
+${TrechoDosAngulosNoGeradorDeImagem.JS}
 ${TrechoDoStoryboardNoGeradorDeImagem.JS}
 pintarRefs({ itens: [] });
 document.getElementById("btnGaleria").addEventListener("click", function () { escolher("galeria"); });

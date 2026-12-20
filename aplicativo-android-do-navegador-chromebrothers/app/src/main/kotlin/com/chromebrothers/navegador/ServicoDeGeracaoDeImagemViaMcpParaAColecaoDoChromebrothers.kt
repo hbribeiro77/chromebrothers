@@ -26,6 +26,7 @@ import com.chromebrothers.navegador.regras.PedidoDeGeracaoDeVideoViaMcpNaColecao
 import com.chromebrothers.navegador.regras.ReceitaDeGeracaoMcp
 import com.chromebrothers.navegador.regras.ReferenciaDeVideoNaGeracaoMcp
 import com.chromebrothers.navegador.regras.StoryboardNaGeracaoDeImagem
+import com.chromebrothers.navegador.regras.AngulosNaGeracaoDeImagem
 import com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoDeVideoMcp
 import com.chromebrothers.navegador.regras.RespostaJsonDaPonteDeGeracaoMcp
 import com.chromebrothers.navegador.regras.ResultadoDoPedidoDeGeracaoDeImagemViaMcp
@@ -900,12 +901,48 @@ class ServicoDeGeracaoDeImagemViaMcpParaAColecaoDoChromebrothers(
      * Mesmo fluxo do vídeo: enviando → gerando → pronto / demorou / falhou.
      */
     fun iniciarImagensPorCards(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String {
+        iniciarAngulos(pedidoJson, aoCard, aoTerminarCard)?.let { return it }
         val storyboard = storyboardDoPedido(pedidoJson)
         if (storyboard is ResultadoDoStoryboard.Erro) return RespostaJsonDaPonteDeGeracaoMcp.erro(storyboard.mensagem)
         val json = (storyboard as? ResultadoDoStoryboard.Ok)?.pedidoJson ?: pedidoJson
         return iniciarImagensComElementos(json, aoCard, aoTerminarCard)
             .also { lembrarModeloUsado(ReceitaDeGeracaoMcp.TIPO_IMAGEM, json, it) }
             .also { resposta -> (storyboard as? ResultadoDoStoryboard.Ok)?.let { guardarStoryboardDosCards(resposta, it.guardado) } }
+    }
+
+    // ---------- Ângulos ----------
+
+    /**
+     * Pedido com `angulos: {lista, zoom}`: uma geração por ângulo (quantidade 1, com as referências do
+     * gerador), cada uma com o prompt da câmera nova. Devolve os cards de todas juntos; null = pedido comum.
+     */
+    private fun iniciarAngulos(pedidoJson: String, aoCard: (String) -> Unit, aoTerminarCard: () -> Unit): String? {
+        val obj = runCatching { org.json.JSONObject(pedidoJson) }.getOrNull() ?: return null
+        val ang = obj.optJSONObject("angulos") ?: return null
+        val ids = ang.optJSONArray("lista")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+        val zoom = ang.optString("zoom").ifBlank { AngulosNaGeracaoDeImagem.ZOOM_IGUAL }
+        val temRef = synchronized(trava) { referencias(ReceitaDeGeracaoMcp.TIPO_IMAGEM).any { it.ehImagem } }
+        AngulosNaGeracaoDeImagem.validar(ids, zoom, temRef)?.let { return RespostaJsonDaPonteDeGeracaoMcp.erro(it) }
+        val extra = obj.optString("prompt")
+        val todos = org.json.JSONArray()
+        var erro: String? = null
+        for (angulo in AngulosNaGeracaoDeImagem.escolhidos(ids)) {
+            val um = org.json.JSONObject(obj.toString())
+            um.remove("angulos")
+            um.put("prompt", AngulosNaGeracaoDeImagem.prompt(angulo, zoom, extra))
+            um.put("quantidade", 1)
+            um.put("temReferencia", true)
+            val resposta = iniciarImagensComElementos(um.toString(), aoCard, aoTerminarCard)
+                .also { lembrarModeloUsado(ReceitaDeGeracaoMcp.TIPO_IMAGEM, um.toString(), it) }
+            val r = runCatching { org.json.JSONObject(resposta) }.getOrNull()
+            if (r == null || !r.optBoolean("ok")) {
+                erro = r?.optString("erro")?.ifBlank { null } ?: "Falha ao pedir o ângulo ${angulo.rotulo}."
+                break
+            }
+            r.optJSONArray("cards")?.let { c -> for (i in 0 until c.length()) todos.put(c.get(i)) }
+        }
+        if (todos.length() == 0) return RespostaJsonDaPonteDeGeracaoMcp.erro(erro ?: "Nenhum ângulo foi pedido.")
+        return org.json.JSONObject().put("ok", true).put("cards", todos).apply { erro?.let { put("aviso", it) } }.toString()
     }
 
     // ---------- Storyboard 3×3 ----------
