@@ -866,11 +866,7 @@ class ClienteMcpDoHiggsfieldParaGeracaoNoChatDoChromebrothers(
 
     private fun registrarDiag(msg: String) {
         Log.e(TAG, msg)
-        runCatching {
-            File(context.cacheDir, "higgsfield-mcp-diag.txt").appendText(
-                "${System.currentTimeMillis()} $msg\n",
-            )
-        }
+        DiagnosticoLimitadoEmArquivo.acrescentar(File(context.cacheDir, "higgsfield-mcp-diag.txt"), msg)
     }
 
     private fun esperarUrlDoJob(jobId: String): String? {

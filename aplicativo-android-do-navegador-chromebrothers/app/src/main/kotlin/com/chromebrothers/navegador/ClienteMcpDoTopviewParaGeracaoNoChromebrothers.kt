@@ -860,11 +860,7 @@ class ClienteMcpDoTopviewParaGeracaoNoChromebrothers(
 
     private fun registrarDiag(msg: String) {
         Log.e(TAG, msg)
-        runCatching {
-            File(context.cacheDir, "topview-mcp-diag.txt").appendText(
-                "${System.currentTimeMillis()} $msg\n",
-            )
-        }
+        DiagnosticoLimitadoEmArquivo.acrescentar(File(context.cacheDir, "topview-mcp-diag.txt"), msg)
     }
 
     companion object {

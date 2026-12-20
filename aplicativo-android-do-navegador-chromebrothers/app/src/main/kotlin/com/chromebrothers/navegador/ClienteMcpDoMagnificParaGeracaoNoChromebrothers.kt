@@ -522,7 +522,7 @@ class ClienteMcpDoMagnificParaGeracaoNoChromebrothers(
 
     private fun registrarDiag(msg: String) {
         Log.i(TAG, msg.take(4000))
-        runCatching { File(context.cacheDir, "magnific-mcp-diag.txt").appendText("${System.currentTimeMillis()} $msg\n") }
+        DiagnosticoLimitadoEmArquivo.acrescentar(File(context.cacheDir, "magnific-mcp-diag.txt"), msg)
     }
 
     companion object {
